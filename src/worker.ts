@@ -13,6 +13,7 @@ import {
   normalizeLaunchChain,
   updateIdleTracker
 } from './allocator'
+import { createLaunchCoordinator } from './launch'
 import { openOwnPanel } from './open-panel'
 import { createRefreshRunner, resolveColabBin } from './refresh'
 import {
@@ -37,6 +38,7 @@ import type {
   ColabSnapshot,
   DailyUsageRollup,
   GpuTierId,
+  LaunchProgress,
   PriorityTierEntry,
   UsagePoint,
   UtilSource
@@ -76,8 +78,7 @@ interface SessionMeta {
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let activeRefresh: Promise<ColabSnapshot> | null = null
 let activeLaunch: Promise<ColabSnapshot> | null = null
-let launchCancelRequested = false
-let activeLaunchChild: ChildProcess | null = null
+const launchCoordinator = createLaunchCoordinator()
 let currentState: ColabSnapshot = makeInitialState()
 let sessionMetaByEndpoint: Record<string, SessionMeta> = {}
 let lastLocale = 'en'
@@ -96,7 +97,7 @@ export function makeInitialState(): ColabSnapshot {
     availability: [],
     eligibility: null,
     launchChain: DEFAULT_LAUNCH_CHAIN.map((e) => ({ ...e })),
-    launchStatus: null,
+    launchProgress: null,
     lastUpdated: null,
     error: null,
     errorKind: 'none',
@@ -379,7 +380,7 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
       dailyUsage,
       availability,
       launchChain,
-      launchStatus: null,
+      launchProgress: null,
       settings,
       refreshing: false
     }
@@ -405,7 +406,7 @@ async function persistAndBroadcast(orca: OrcaWorkerApi, state: ColabSnapshot): P
       availability: _omitAvail,
       launchChain: _omitChain,
       refreshing: _omitRefreshing,
-      launchStatus: _omitLaunchStatus,
+      launchProgress: _omitLaunchProgress,
       ...meta
     } = state
     await Promise.all([
@@ -427,15 +428,15 @@ async function updateStatusBar(orca: OrcaWorkerApi, state: ColabSnapshot): Promi
   const zh = effectiveLang(state.settings) === 'zh-CN'
   const clip = (s: string) => (s.length > 240 ? `${s.slice(0, 237)}...` : s)
   try {
-    if (state.launchStatus?.active) {
-      const tier = state.launchStatus.tryingTier ?? state.launchStatus.tiers[0] ?? 'GPU'
+    if (state.launchProgress?.active) {
+      const tier = state.launchProgress.currentTier ?? state.launchProgress.tiers[0] ?? 'GPU'
       await orca.host.call('statusBar.update', {
         id: 'colab-usage',
         text: `Colab ${tier}…`,
         icon: 'refresh',
         tone: 'accent',
         tooltip: clip(
-          zh ? `正在尝试启动 ${tier} 实例…` : `Attempting to launch ${tier} runtime…`
+          zh ? `正在尝试分配 ${tier} 实例…` : `Allocating ${tier} runtime…`
         )
       })
       return
@@ -761,7 +762,6 @@ async function handleLaunch(
   if (activeLaunch) return activeLaunch
 
   const task = (async (): Promise<ColabSnapshot> => {
-    launchCancelRequested = false
     const settings = await readSettings(orca)
     const zh = effectiveLang(settings) === 'zh-CN'
     const binPath = resolveColabBin(settings.colabBinPath)
@@ -782,7 +782,7 @@ async function handleLaunch(
     if (eligible.length === 0) {
       const next: ColabSnapshot = {
         ...currentState,
-        launchStatus: null,
+        launchProgress: null,
         error: zh ? '所选显卡均不可用或未授权' : 'No eligible GPUs available in selection',
         status: 'error',
         errorKind: 'command'
@@ -799,114 +799,126 @@ async function handleLaunch(
     const beforeEndpoints = new Set(before.sessions.map((s) => s.endpoint))
     let availability = currentState.availability
     const startedAt = Date.now()
+    const eligibleIds = eligible.map((t) => t.id)
 
-    for (const tier of eligible) {
-      if (launchCancelRequested) break
+    const result = await launchCoordinator.run({
+      mode,
+      tiers: eligibleIds,
+      startedAt,
+      onProgress: async (progress: LaunchProgress | null) => {
+        const localized: LaunchProgress | null =
+          progress && progress.message === 'exhausted'
+            ? {
+                ...progress,
+                message: zh ? '当前所选型号暂无可用余量' : 'No GPU capacity available right now'
+              }
+            : progress
+        currentState = { ...currentState, availability, launchProgress: localized }
+        orca.panels.post('colab.state', currentState)
+        await updateStatusBar(orca, currentState)
+      },
+      tryTier: async (tierId, setAbort) => {
+        const tier = GPU_TIERS[tierId]
+        try {
+          await execColab(binPath, ['new', '-s', sessionName, ...tier.args], 45_000, (child) => {
+            setAbort(
+              child
+                ? () => {
+                    try {
+                      child.kill('SIGTERM')
+                    } catch {
+                      // Ignore already exited child
+                    }
+                  }
+                : null
+            )
+          })
+          availability = appendAvailability(availability, tier.id, 'ok')
+          return { kind: 'ok' }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          const kind = classifyAllocError(msg)
 
-      currentState = {
-        ...currentState,
-        launchStatus: {
-          active: true,
-          mode,
-          tiers: eligible.map((t) => t.id),
-          tryingTier: tier.id,
-          startedAt,
-          message: zh ? `正在尝试 ${tier.label}…` : `Trying ${tier.label}…`
+          if (kind === 'auth') {
+            availability = appendAvailability(availability, tier.id, 'error')
+            return {
+              kind: 'auth',
+              message: zh
+                ? 'OAuth 授权已失效，请运行 colab whoami'
+                : 'OAuth expired — run colab whoami'
+            }
+          }
+
+          if (kind === 'timeout') {
+            const afterTimeout = await runRefresh(orca, true)
+            const leaked = afterTimeout.sessions.find((s) => !beforeEndpoints.has(s.endpoint))
+            if (leaked) {
+              availability = appendAvailability(availability, tier.id, 'ok')
+              return { kind: 'ok' }
+            }
+            availability = appendAvailability(availability, tier.id, 'capacity')
+            return { kind: 'skip', reason: 'timeout' }
+          }
+
+          if (kind === 'entitlement') {
+            availability = appendAvailability(availability, tier.id, 'entitlement')
+            return { kind: 'skip', reason: 'entitlement' }
+          }
+
+          if (kind === 'capacity') {
+            availability = appendAvailability(availability, tier.id, 'capacity')
+            return { kind: 'skip', reason: 'capacity' }
+          }
+
+          availability = appendAvailability(availability, tier.id, 'error')
+          return { kind: 'skip', reason: 'error' }
         }
       }
-      orca.panels.post('colab.state', currentState)
-      await updateStatusBar(orca, currentState)
+    })
+
+    if (result.authError) {
+      const next: ColabSnapshot = {
+        ...currentState,
+        availability,
+        launchProgress: null,
+        status: 'error',
+        errorKind: 'auth',
+        error: result.authError
+      }
+      await persistAndBroadcast(orca, next)
+      return next
+    }
+
+    if (result.acquiredTier) {
+      const tier = GPU_TIERS[result.acquiredTier]
+      currentState = { ...currentState, availability, launchProgress: null }
+      const fresh = await runRefresh(orca, true)
+      const created =
+        fresh.sessions.find((s) => !beforeEndpoints.has(s.endpoint)) ??
+        fresh.sessions.find((s) => s.name === sessionName)
 
       try {
-        await execColab(binPath, ['new', '-s', sessionName, ...tier.args], 45_000, (child) => {
-          activeLaunchChild = child
+        await orca.host.call('notifications.show', {
+          title: zh ? `已启动 ${tier.label}` : `${tier.label} Ready`,
+          body: zh
+            ? `实例 ${created?.name ?? sessionName} 已就绪。`
+            : `Runtime ${created?.name ?? sessionName} is running.`,
+          tone: 'success'
         })
-
-        availability = appendAvailability(availability, tier.id, 'ok')
-        currentState = { ...currentState, availability, launchStatus: null }
-        const fresh = await runRefresh(orca, true)
-        const created =
-          fresh.sessions.find((s) => !beforeEndpoints.has(s.endpoint)) ??
-          fresh.sessions.find((s) => s.name === sessionName)
-
-        try {
-          await orca.host.call('notifications.show', {
-            title: zh ? `已启动 ${tier.label}` : `${tier.label} Ready`,
-            body: zh
-              ? `实例 ${created?.name ?? sessionName} 已就绪。`
-              : `Runtime ${created?.name ?? sessionName} is running.`,
-            tone: 'success'
-          })
-        } catch (err) {
-          orca.log(`ready notification skipped: ${String(err)}`)
-        }
-
-        await persistAndBroadcast(orca, { ...fresh, availability, launchStatus: null })
-        return currentState
       } catch (err) {
-        if (launchCancelRequested) break
-
-        const msg = err instanceof Error ? err.message : String(err)
-        const kind = classifyAllocError(msg)
-
-        if (kind === 'auth') {
-          availability = appendAvailability(availability, tier.id, 'error')
-          const next: ColabSnapshot = {
-            ...currentState,
-            availability,
-            launchStatus: null,
-            status: 'error',
-            errorKind: 'auth',
-            error: zh ? 'OAuth 授权已失效，请运行 colab whoami' : 'OAuth expired — run colab whoami'
-          }
-          await persistAndBroadcast(orca, next)
-          return next
-        }
-
-        if (kind === 'timeout') {
-          const afterTimeout = await runRefresh(orca, true)
-          const leaked = afterTimeout.sessions.find((s) => !beforeEndpoints.has(s.endpoint))
-          if (leaked) {
-            availability = appendAvailability(availability, tier.id, 'ok')
-            await persistAndBroadcast(orca, { ...afterTimeout, availability, launchStatus: null })
-            return currentState
-          }
-          availability = appendAvailability(availability, tier.id, 'capacity')
-          continue
-        }
-
-        if (kind === 'entitlement') {
-          availability = appendAvailability(availability, tier.id, 'entitlement')
-          continue
-        }
-
-        if (kind === 'capacity') {
-          availability = appendAvailability(availability, tier.id, 'capacity')
-          continue
-        }
-
-        availability = appendAvailability(availability, tier.id, 'error')
+        orca.log(`ready notification skipped: ${String(err)}`)
       }
+
+      await persistAndBroadcast(orca, { ...fresh, availability, launchProgress: null })
+      return currentState
     }
 
-    const cancelled = launchCancelRequested
-    launchCancelRequested = false
-    const next: ColabSnapshot = {
+    await persistAndBroadcast(orca, {
       ...currentState,
       availability,
-      launchStatus: cancelled
-        ? null
-        : {
-            active: false,
-            mode,
-            tiers: eligible.map((t) => t.id),
-            tryingTier: null,
-            startedAt,
-            message: zh ? '当前所选型号暂无可用余量' : 'No GPU capacity available right now'
-          }
-    }
-    await persistAndBroadcast(orca, next)
-    return next
+      launchProgress: result.cancelled ? null : currentState.launchProgress
+    })
+    return currentState
   })()
 
   activeLaunch = task
@@ -916,7 +928,6 @@ async function handleLaunch(
     if (activeLaunch === task) {
       activeLaunch = null
     }
-    activeLaunchChild = null
   }
 }
 
@@ -994,13 +1005,8 @@ export async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('colab.launch', async (input) => handleLaunch(orca, input ?? {}))
 
   orca.panels.handle('colab.cancelLaunch', async () => {
-    launchCancelRequested = true
-    try {
-      activeLaunchChild?.kill('SIGTERM')
-    } catch {
-      // Ignore already exited child
-    }
-    const next: ColabSnapshot = { ...currentState, launchStatus: null }
+    launchCoordinator.cancel()
+    const next: ColabSnapshot = { ...currentState, launchProgress: null }
     await persistAndBroadcast(orca, next)
     return next
   })
@@ -1090,16 +1096,11 @@ export function deactivate(): void {
     clearInterval(pollTimer)
     pollTimer = null
   }
-  launchCancelRequested = true
-  try {
-    activeLaunchChild?.kill('SIGTERM')
-  } catch {
-    // Ignore
-  }
+  launchCoordinator.cancel()
   while (disposables.length > 0) {
     disposables.pop()?.dispose()
   }
 }
 
-export { createRefreshRunner, GPU_TIERS, resolveColabBin }
+export { createLaunchCoordinator, createRefreshRunner, GPU_TIERS, resolveColabBin }
 export default activate

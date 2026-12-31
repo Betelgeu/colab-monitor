@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { buildEfficiencySeries, summarizeAvailability24h } from '../panel/charts.mjs'
-import { formatDuration, formatRelativeTime, resolveLang, t } from '../panel/i18n.mjs'
+import { formatDuration, formatElapsedTimer, formatRelativeTime, resolveLang, t } from '../panel/i18n.mjs'
 import {
   buildColabNotebookUrl,
   classifyAllocError,
@@ -13,6 +13,7 @@ import {
   toggleTierInChain,
   updateIdleTracker
 } from './allocator'
+import { createLaunchCoordinator } from './launch'
 import { chooseOwnKey, pluginKeyFromPath } from './open-panel'
 import {
   computeHealthLevel,
@@ -408,5 +409,76 @@ test('parses eligibility, computes health levels, classifies alloc errors, and r
   assert.equal(t('zh-CN', 'eff.title'), '算力效率')
   assert.equal(formatDuration(24 * 60_000), '24m')
   assert.equal(formatDuration(95 * 60_000), '1h 35m')
+  assert.equal(formatElapsedTimer(12_400), '00:12')
+  assert.equal(formatElapsedTimer(125_000), '02:05')
   assert.equal(formatRelativeTime('en', 10_000, 15_000), 'just now')
+})
+
+test('launchCoordinator broadcasts step-by-step launchProgress and supports mid-flight cancel', async () => {
+  // 1) Ladder skips G4 (capacity) -> acquires A100 -> clears progress
+  const coord = createLaunchCoordinator()
+  const events: Array<{ active: boolean; currentTier: string | null; skipped: Record<string, string | undefined> } | null> = []
+
+  const res = await coord.run({
+    mode: 'ladder',
+    tiers: ['G4', 'A100', 'L4', 'T4'],
+    startedAt: 1000,
+    onProgress: (p) => {
+      events.push(
+        p ? { active: p.active, currentTier: p.currentTier, skipped: { ...p.skippedTiers } } : null
+      )
+    },
+    tryTier: async (tier) => {
+      if (tier === 'G4') return { kind: 'skip', reason: 'capacity' }
+      if (tier === 'A100') return { kind: 'ok' }
+      return { kind: 'skip', reason: 'capacity' }
+    }
+  })
+
+  assert.equal(res.acquiredTier, 'A100')
+  assert.equal(res.cancelled, false)
+  assert.equal(coord.isActive(), false)
+  assert.deepEqual(events, [
+    { active: true, currentTier: 'G4', skipped: {} },
+    { active: true, currentTier: 'G4', skipped: { G4: 'capacity' } },
+    { active: true, currentTier: 'A100', skipped: { G4: 'capacity' } },
+    null
+  ])
+
+  // 2) Cancel aborts the in-flight tier immediately and prevents trying subsequent tiers
+  const attempted: string[] = []
+  let aborted = false
+  const cancelEvents: Array<unknown> = []
+  const cancelCoord = createLaunchCoordinator()
+
+  const runPromise = cancelCoord.run({
+    mode: 'ladder',
+    tiers: ['G4', 'A100', 'L4'],
+    startedAt: 2000,
+    onProgress: (p) => {
+      cancelEvents.push(p ? p.currentTier : null)
+    },
+    tryTier: async (tier, setAbort) => {
+      attempted.push(tier)
+      return new Promise((resolve) => {
+        setAbort(() => {
+          aborted = true
+          resolve({ kind: 'skip', reason: 'error' })
+        })
+      })
+    }
+  })
+
+  // Wait one microtask tick for tryTier('G4') to start, then cancel
+  await new Promise((r) => setTimeout(r, 5))
+  assert.equal(cancelCoord.isActive(), true)
+  assert.equal(cancelCoord.cancel(), true)
+
+  const cancelRes = await runPromise
+  assert.equal(aborted, true)
+  assert.equal(cancelRes.cancelled, true)
+  assert.equal(cancelRes.acquiredTier, null)
+  assert.deepEqual(attempted, ['G4'])
+  assert.equal(cancelEvents[cancelEvents.length - 1], null)
+  assert.equal(cancelCoord.isActive(), false)
 })

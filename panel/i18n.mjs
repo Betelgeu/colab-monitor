@@ -15,6 +15,10 @@ const MESSAGES = {
     'header.cuUnit': '{val} CU',
     'header.refresh': 'Refresh',
     'header.settings': 'Settings',
+    'header.stateIdle': 'Idle',
+    'header.stateLaunching': 'Launching',
+    'header.stateLive': 'Live',
+    'header.stateLiveRate': 'Live · {rate}/h',
     'header.cliMissing': 'Install google-colab-cli to connect',
     'header.authNeeded': 'Run colab whoami in terminal to sign in',
     'header.errorFallback': 'Unable to reach Colab CLI',
@@ -39,11 +43,30 @@ const MESSAGES = {
     'avail.tipEmpty': '{hour}:00 · No attempts',
     'avail.tipStat': '{hour}:00 · {ok}/{total} ({pct}%)',
 
-    'session.utilBadge': 'Util {pct}%',
+    'idle.title': 'No Active Runtime',
+    'idle.sub': '0.00 CU/hr · No charges',
+    'idle.badge': 'Standby',
+
+    'launching.titleLadder': 'Allocating GPU…',
+    'launching.titleSingle': 'Allocating {tier} · {vram}…',
+    'launching.cancel': 'Cancel',
+    'launching.stepSkipCapacity': 'Full',
+    'launching.stepSkipEntitlement': 'Locked',
+    'launching.stepSkipTimeout': 'Timeout',
+    'launching.stepSkipError': 'Skip',
+    'launching.stepActive': 'Trying',
+    'launching.stepPending': 'Next',
+    'launching.stepSingleActive': 'Direct',
+    'launching.subTrying': 'Trying {tier} · {vram} runtime',
+    'launching.subStep': 'Step {idx} / {total}',
+    'launching.subSingle': 'Direct launch',
+
+    'session.connectedBadge': 'Connected',
+    'session.utilInline': 'Util {pct}%',
     'session.vram': 'VRAM {used}/{total}G',
     'session.uptime': 'Up {time}',
     'session.running': 'Running',
-    'session.idleEmpty': 'No active runtimes · 0.00 CU/hr',
+    'session.rateUnit': '{rate}/hr',
     'session.ssh': 'Terminal SSH',
     'session.openWeb': 'Open Web',
     'session.stop': 'Stop',
@@ -52,8 +75,8 @@ const MESSAGES = {
     'launch.ctaAuto': 'Priority Launch',
     'launch.ctaSingle': 'Launch {tier} Instance',
     'launch.singleSub': 'Direct · {vram} · {rate}',
-    'launch.trying': 'Trying {tier}…',
-    'launch.cancelHint': 'Click to cancel',
+    'launch.ctaLaunchingLadder': 'Launching ({tier})…',
+    'launch.ctaLaunchingSingle': 'Launching {tier}…',
     'launch.orderBtn': 'Order',
     'launch.noEnabled': 'Enable at least 1 GPU in Order',
 
@@ -112,6 +135,10 @@ const MESSAGES = {
     'header.cuUnit': '{val} CU',
     'header.refresh': '刷新',
     'header.settings': '设置',
+    'header.stateIdle': '未连接',
+    'header.stateLaunching': '开卡中',
+    'header.stateLive': '运行中',
+    'header.stateLiveRate': '运行中 · {rate}/h',
     'header.cliMissing': '未检测到 colab CLI，请先安装 google-colab-cli',
     'header.authNeeded': '请在终端运行 colab whoami 完成登录',
     'header.errorFallback': '暂时无法读取 Colab 状态',
@@ -136,11 +163,30 @@ const MESSAGES = {
     'avail.tipEmpty': '{hour}:00 · 暂无记录',
     'avail.tipStat': '{hour}:00 · 成功 {ok}/{total} ({pct}%)',
 
-    'session.utilBadge': '利用 {pct}%',
+    'idle.title': '未连接实例',
+    'idle.sub': '当前 0.00 CU/hr · 未产生费用',
+    'idle.badge': '待命',
+
+    'launching.titleLadder': '正在分配 GPU…',
+    'launching.titleSingle': '正在分配 {tier} · {vram}…',
+    'launching.cancel': '取消',
+    'launching.stepSkipCapacity': '无货',
+    'launching.stepSkipEntitlement': '未授权',
+    'launching.stepSkipTimeout': '超时',
+    'launching.stepSkipError': '跳过',
+    'launching.stepActive': '申请中',
+    'launching.stepPending': '顺延',
+    'launching.stepSingleActive': '直连申请中',
+    'launching.subTrying': '正在尝试 {tier} · {vram} 运行时',
+    'launching.subStep': '第 {idx} / {total} 顺位',
+    'launching.subSingle': '单卡直连',
+
+    'session.connectedBadge': '已连接',
+    'session.utilInline': '利用 {pct}%',
     'session.vram': '显存 {used}/{total}G',
     'session.uptime': '已运行 {time}',
     'session.running': '运行中',
-    'session.idleEmpty': '当前无运行中实例 · 0.00 CU/hr',
+    'session.rateUnit': '{rate}/hr',
     'session.ssh': '终端 SSH',
     'session.openWeb': '打开网页',
     'session.stop': '停止',
@@ -149,8 +195,8 @@ const MESSAGES = {
     'launch.ctaAuto': '一键顺位开卡',
     'launch.ctaSingle': '启动 {tier} 实例',
     'launch.singleSub': '单卡直连 · {vram} · {rate}',
-    'launch.trying': '正在尝试 {tier}…',
-    'launch.cancelHint': '点击取消',
+    'launch.ctaLaunchingLadder': '正在顺位开卡 ({tier})…',
+    'launch.ctaLaunchingSingle': '正在启动 {tier}…',
     'launch.orderBtn': '顺位',
     'launch.noEnabled': '请先在顺位中启用至少一张卡',
 
@@ -220,6 +266,13 @@ export function formatDuration(ms) {
   const hrs = Math.floor(totalMin / 60)
   const mins = totalMin % 60
   return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`
+}
+
+export function formatElapsedTimer(ms) {
+  const totalSec = Math.max(0, Math.floor((Number.isFinite(ms) ? ms : 0) / 1000))
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
 export function formatRelativeTime(lang, ms, nowMs = Date.now()) {

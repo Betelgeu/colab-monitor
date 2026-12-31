@@ -1,6 +1,13 @@
-// Apple Precision HTML View for Colab Monitor (shared by Orca panel and preview harness).
+// Apple Precision HTML View for Colab Monitor (Three-State Visual + Motion 1).
 import { buildEfficiencySeries, summarizeAvailability24h } from './charts.mjs'
-import { formatDuration, formatRangeLabel, formatRelativeTime, resolveLang, t } from './i18n.mjs'
+import {
+  formatDuration,
+  formatElapsedTimer,
+  formatRangeLabel,
+  formatRelativeTime,
+  resolveLang,
+  t
+} from './i18n.mjs'
 
 const GPU_CATALOG = {
   G4: { id: 'G4', apiKey: 'G4', label: 'G4', vram: '96G', rate: '15.0/h' },
@@ -11,18 +18,11 @@ const GPU_CATALOG = {
 
 const GPU_ORDER_KEYS = ['G4', 'A100', 'L4', 'T4']
 
-const DEFAULT_CHAIN = [
-  { id: 'G4', enabled: true },
-  { id: 'A100', enabled: true },
-  { id: 'L4', enabled: true },
-  { id: 'T4', enabled: true }
-]
-
 const ICONS = {
   refresh:
-    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
   settings:
-    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
   bolt:
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M13.2 2.4 4.5 13.3a.8.8 0 0 0 .62 1.3h5.4l-.8 6.8a.6.6 0 0 0 1.07.44l8.7-10.9a.8.8 0 0 0-.62-1.3h-5.4l.8-6.8a.6.6 0 0 0-1.07-.44Z"/></svg>',
   reorder:
@@ -71,10 +71,18 @@ function buildColabNotebookFallbackUrl(endpoint) {
   return `${host}/notebooks/empty.ipynb?dbu=${encodeURIComponent(backendPath)}#datalabBackendUrl=${host}${backendPath}`
 }
 
+function skipReasonLabel(l, reason) {
+  if (reason === 'capacity') return t(l, 'launching.stepSkipCapacity')
+  if (reason === 'entitlement') return t(l, 'launching.stepSkipEntitlement')
+  if (reason === 'timeout') return t(l, 'launching.stepSkipTimeout')
+  return t(l, 'launching.stepSkipError')
+}
+
 export function mountColabView(root, options = {}) {
   const api = options.api
   const openExternal = options.openExternal ?? (() => {})
   const nowProvider = options.nowProvider ?? (() => Date.now())
+  const staticPreview = options.nowProvider !== undefined
 
   let state = options.initialState ?? null
   let orcaLocale = options.initialLocale ?? 'zh-CN'
@@ -86,11 +94,43 @@ export function mountColabView(root, options = {}) {
   let busyStopTarget = null
   let toastText = null
   let toastTimer = 0
+  let launchTickTimer = 0
   let dragFromIndex = null
   let dragOverIndex = null
 
   function lang() {
     return resolveLang(state?.settings?.language, orcaLocale)
+  }
+
+  function getLaunchProgress() {
+    return state?.launchProgress ?? null
+  }
+
+  function isLaunchingNow() {
+    return getLaunchProgress()?.active === true
+  }
+
+  function syncLaunchTickTimer() {
+    const lp = getLaunchProgress()
+    if (!staticPreview && lp?.active && typeof lp.startedAt === 'number') {
+      if (!launchTickTimer) {
+        launchTickTimer = setInterval(() => {
+          const cur = getLaunchProgress()
+          if (!cur?.active) {
+            clearInterval(launchTickTimer)
+            launchTickTimer = 0
+            return
+          }
+          const timerEl = root.querySelector('[data-launch-timer]')
+          if (timerEl) {
+            timerEl.textContent = formatElapsedTimer(nowProvider() - cur.startedAt)
+          }
+        }, 1000)
+      }
+    } else if (launchTickTimer) {
+      clearInterval(launchTickTimer)
+      launchTickTimer = 0
+    }
   }
 
   function showToast(text) {
@@ -159,12 +199,7 @@ export function mountColabView(root, options = {}) {
   }
 
   async function doLaunch() {
-    if (!api) return
-    if (state?.launchStatus?.active) {
-      state = await api.request('colab.cancelLaunch')
-      showToast(t(lang(), 'toast.launchCancelled'))
-      return
-    }
+    if (!api || isLaunchingNow()) return
     const chain = normalizeChain(state?.launchChain)
     const tiers = selectedChip
       ? [selectedChip]
@@ -174,8 +209,32 @@ export function mountColabView(root, options = {}) {
       return
     }
     const mode = selectedChip ? 'single' : 'ladder'
+    // Optimistically display launching state immediately before worker round-trip
+    state = {
+      ...state,
+      launchProgress: {
+        active: true,
+        mode,
+        startedAt: nowProvider(),
+        tiers,
+        currentTier: tiers[0],
+        skippedTiers: {},
+        message: null
+      }
+    }
+    render()
     state = await api.request('colab.launch', { tiers, mode })
-    showToast(t(lang(), 'toast.launched'))
+    render()
+  }
+
+  async function doCancelLaunch() {
+    if (!api) {
+      state = { ...state, launchProgress: null }
+      showToast(t(lang(), 'toast.launchCancelled'))
+      return
+    }
+    state = await api.request('colab.cancelLaunch')
+    showToast(t(lang(), 'toast.launchCancelled'))
   }
 
   async function commitLaunchChain(nextChain) {
@@ -237,40 +296,29 @@ export function mountColabView(root, options = {}) {
     showToast(t(lang(), 'toast.cleared'))
   }
 
-  function renderLaunchActionRow(l, inSheet = false) {
-    const chain = normalizeChain(state.launchChain)
-    const enabledIds = chain.filter((e) => e.enabled).map((e) => e.id)
-    const launchStatus = state.launchStatus
-    const isLaunching = launchStatus?.active === true
-
-    let ctaMain = ''
-    let ctaSub = ''
-
-    if (isLaunching) {
-      ctaMain = t(l, 'launch.trying', { tier: launchStatus.tryingTier ?? enabledIds[0] ?? 'GPU' })
-      ctaSub = t(l, 'launch.cancelHint')
-    } else if (selectedChip && GPU_CATALOG[selectedChip] && !inSheet) {
-      const spec = GPU_CATALOG[selectedChip]
-      ctaMain = t(l, 'launch.ctaSingle', { tier: spec.label })
-      ctaSub = t(l, 'launch.singleSub', { vram: spec.vram, rate: spec.rate })
-    } else {
-      ctaMain = t(l, 'launch.ctaAuto')
-      ctaSub = enabledIds.join(' → ')
+  function renderHeaderStatePill(l) {
+    const sessions = Array.isArray(state.sessions) ? state.sessions : []
+    if (isLaunchingNow()) {
+      return `<span class="cm-state-pill cm-state-pill--launching">
+        <span class="cm-pill-dot cm-pill-dot--amber" aria-hidden="true"></span>
+        <span>${esc(t(l, 'header.stateLaunching'))}</span>
+      </span>`
     }
-
-    const orderAct = inSheet ? 'close-overlay' : 'open-reorder'
-    const orderActiveClass = inSheet ? ' cm-order-btn--active' : ''
-
-    return `<div class="cm-launch-row">
-      <button class="cm-cta-btn" data-act="launch" ${!isLaunching && enabledIds.length === 0 ? 'disabled' : ''}>
-        <span class="cm-cta-main">${ICONS.bolt}<span>${esc(ctaMain)}</span></span>
-        <span class="cm-cta-sub cm-num">${esc(ctaSub)}</span>
-      </button>
-      <button class="cm-order-btn${orderActiveClass}" data-act="${orderAct}" aria-expanded="${activeOverlay === 'reorder'}">
-        ${ICONS.reorder}
-        <span>${esc(t(l, 'launch.orderBtn'))}</span>
-      </button>
-    </div>`
+    if (sessions.length > 0) {
+      const rate = typeof state.usageRate === 'number' && state.usageRate > 0 ? state.usageRate : null
+      const label =
+        rate !== null
+          ? t(l, 'header.stateLiveRate', { rate: rate.toFixed(1) })
+          : t(l, 'header.stateLive')
+      return `<span class="cm-state-pill cm-state-pill--live cm-num">
+        <span class="cm-pill-dot cm-pill-dot--green" aria-hidden="true"></span>
+        <span>${esc(label)}</span>
+      </span>`
+    }
+    return `<span class="cm-state-pill cm-state-pill--idle">
+      <span class="cm-pill-dot cm-pill-dot--idle" aria-hidden="true"></span>
+      <span>${esc(t(l, 'header.stateIdle'))}</span>
+    </span>`
   }
 
   function renderHeader(l) {
@@ -298,6 +346,7 @@ export function mountColabView(root, options = {}) {
       <div class="cm-header-left">
         <h1 class="cm-brand">${esc(t(l, 'app.brand'))}</h1>
         ${balHtml}
+        ${renderHeaderStatePill(l)}
       </div>
       <div class="cm-header-actions">
         <button class="cm-icon-btn ${state.refreshing ? 'cm-icon-btn--spin' : ''}" data-act="refresh" title="${esc(t(l, 'header.refresh'))}" aria-label="${esc(t(l, 'header.refresh'))}" ${state.refreshing ? 'disabled' : ''}>
@@ -320,19 +369,22 @@ export function mountColabView(root, options = {}) {
     })
 
     const rangeLabel = formatRangeLabel(l, effRange)
-    const subText =
+    // Only show summary subtitle when there is real usage; keep empty state clean with zero duplicate copy
+    const subHtml =
       series.totalCu > 0
-        ? series.avgUtilPct !== null
-          ? t(l, 'eff.summary', {
-              range: rangeLabel,
-              cu: series.totalCu.toFixed(1),
-              util: series.avgUtilPct
-            })
-          : t(l, 'eff.summaryNoUtil', {
-              range: rangeLabel,
-              cu: series.totalCu.toFixed(1)
-            })
-        : t(l, 'eff.empty')
+        ? `<div class="cm-card-sub cm-num">${esc(
+            series.avgUtilPct !== null
+              ? t(l, 'eff.summary', {
+                  range: rangeLabel,
+                  cu: series.totalCu.toFixed(1),
+                  util: series.avgUtilPct
+                })
+              : t(l, 'eff.summaryNoUtil', {
+                  range: rangeLabel,
+                  cu: series.totalCu.toFixed(1)
+                })
+          )}</div>`
+        : ''
 
     const ranges = [
       { id: '1D', label: t(l, 'eff.range1D') },
@@ -350,10 +402,8 @@ export function mountColabView(root, options = {}) {
         ${series.buckets
           .map((b) => {
             if (!b.active) {
-              // Idle bucket (deltaCu === 0): strictly blank, zero bar drawn
               return `<div class="cm-cap-slot cm-cap-slot--empty" aria-hidden="true"></div>`
             }
-            // Outer capsule height proportional to CU consumed; inner fill proportional to utilization %
             const shellPct = Math.max(24, Math.min(100, Math.round(b.heightRatio * 100)))
             const waterPct = b.utilPct > 0 ? Math.max(8, Math.min(100, b.utilPct)) : 4
             const waterCls = b.isHighUtil ? 'cm-cap-water--high' : 'cm-cap-water--low'
@@ -374,10 +424,10 @@ export function mountColabView(root, options = {}) {
     }
 
     return `<section class="cm-card">
-      <div class="cm-card-head">
+      <div class="cm-card-head ${series.totalCu === 0 ? 'cm-card-head--center' : ''}">
         <div>
           <h2 class="cm-card-title">${esc(t(l, 'eff.title'))}</h2>
-          <div class="cm-card-sub cm-num">${esc(subText)}</div>
+          ${subHtml}
         </div>
         <div class="cm-seg" role="group" aria-label="${esc(t(l, 'eff.title'))}">
           ${ranges
@@ -450,68 +500,161 @@ export function mountColabView(root, options = {}) {
     </section>`
   }
 
+  function renderLaunchingCard(l, lp, nowMs) {
+    const tiers = Array.isArray(lp.tiers) && lp.tiers.length > 0 ? lp.tiers : ['G4']
+    const skipped = lp.skippedTiers ?? {}
+    const activeTier = lp.currentTier ?? tiers[0]
+    const activeSpec = GPU_CATALOG[activeTier] ?? { label: activeTier, vram: '' }
+    const isSingle = lp.mode === 'single' || tiers.length === 1
+    const elapsedText = formatElapsedTimer(nowMs - (lp.startedAt ?? nowMs))
+    const stepIdx = Math.max(1, tiers.indexOf(activeTier) + 1)
+
+    const titleText = isSingle
+      ? t(l, 'launching.titleSingle', { tier: activeSpec.label, vram: activeSpec.vram })
+      : t(l, 'launching.titleLadder')
+
+    const stepperHtml = `<div class="cm-stepper" style="grid-template-columns:repeat(${tiers.length},minmax(0,1fr))">
+      ${tiers
+        .map((tierId) => {
+          const skipReason = skipped[tierId]
+          const isCurrent = !skipReason && activeTier === tierId
+          if (skipReason) {
+            return `<div class="cm-step cm-step--skip">
+              <span>✕ <span class="cm-step-name">${esc(tierId)}</span></span>
+              <small>${esc(skipReasonLabel(l, skipReason))}</small>
+            </div>`
+          }
+          if (isCurrent) {
+            const spec = GPU_CATALOG[tierId]
+            const name = isSingle && spec ? `${spec.label} · ${spec.vram}` : tierId
+            return `<div class="cm-step cm-step--active">
+              <span>${esc(name)}</span>
+              <small>${esc(isSingle ? t(l, 'launching.stepSingleActive') : t(l, 'launching.stepActive'))}</small>
+            </div>`
+          }
+          return `<div class="cm-step">
+            <span>${esc(tierId)}</span>
+            <small>${esc(t(l, 'launching.stepPending'))}</small>
+          </div>`
+        })
+        .join('')}
+    </div>`
+
+    const subLeft = t(l, 'launching.subTrying', {
+      tier: activeSpec.label,
+      vram: activeSpec.vram
+    })
+    const subRight = isSingle
+      ? t(l, 'launching.subSingle')
+      : t(l, 'launching.subStep', { idx: stepIdx, total: tiers.length })
+
+    return `<section class="cm-card cm-card--launching" aria-live="polite">
+      <div class="cm-launch-head">
+        <div class="cm-launch-head-left">
+          <span class="cm-beacon-amber" aria-hidden="true"></span>
+          <span class="cm-launch-title">${esc(titleText)}</span>
+          <span class="cm-launch-timer cm-num" data-launch-timer>${esc(elapsedText)}</span>
+        </div>
+        <button class="cm-cancel-btn" data-act="cancel-launch">${esc(t(l, 'launching.cancel'))}</button>
+      </div>
+      ${stepperHtml}
+      <div class="cm-track"><div class="cm-track-bar"></div></div>
+      <div class="cm-launch-subline cm-num">
+        <span>${esc(subLeft)}</span>
+        <span>${esc(subRight)}</span>
+      </div>
+    </section>`
+  }
+
   function renderSessionsCard(l, nowMs) {
+    const lp = getLaunchProgress()
+    if (lp?.active) {
+      return renderLaunchingCard(l, lp, nowMs)
+    }
+
     const sessions = Array.isArray(state.sessions) ? state.sessions : []
 
+    // State 1: Idle / Standby
     if (sessions.length === 0) {
       return `<section class="cm-card cm-card--idle">
-        <div class="cm-idle-row cm-num">
-          <span class="cm-dot cm-dot--muted"></span>
-          <span>${esc(t(l, 'session.idleEmpty'))}</span>
+        <div class="cm-idle-wrap">
+          <div class="cm-idle-left">
+            <div class="cm-idle-title-row">
+              <span class="cm-idle-ring" aria-hidden="true"></span>
+              <span class="cm-idle-title">${esc(t(l, 'idle.title'))}</span>
+            </div>
+            <div class="cm-idle-sub cm-num">${esc(t(l, 'idle.sub'))}</div>
+          </div>
+          <span class="cm-standby-pill">${esc(t(l, 'idle.badge'))}</span>
         </div>
       </section>`
     }
 
-    return `<section class="cm-card">
+    // State 3: Connected (Emerald Halo + Live Utilization Bar)
+    return `<section class="cm-card cm-card--connected">
       ${sessions
         .map((s) => {
           const target = s.isOrphan ? s.endpoint : s.name
           const hwTitle = formatHardwareTitle(s)
           const hasUtil = typeof s.utilPct === 'number' && Number.isFinite(s.utilPct)
-          const utilPillHtml = hasUtil
-            ? `<span class="cm-util-pill cm-num ${s.utilPct < 50 ? 'cm-util-pill--low' : ''}">${esc(
-                t(l, 'session.utilBadge', { pct: Math.round(s.utilPct) })
-              )}</span>`
-            : ''
+          const utilVal = hasUtil ? Math.max(0, Math.min(100, Math.round(s.utilPct))) : null
 
           const cuText =
-            typeof s.sessionCuSpent === 'number' && s.sessionCuSpent > 0
+            typeof s.sessionCuSpent === 'number'
               ? `${s.sessionCuSpent.toFixed(2)} CU`
-              : state.usageRate && state.usageRate > 0
-                ? `${state.usageRate.toFixed(2)}/hr`
-                : '0.00 CU'
+              : '0.00 CU'
+
+          const rateText =
+            typeof state.usageRate === 'number' && state.usageRate > 0
+              ? t(l, 'session.rateUnit', { rate: state.usageRate.toFixed(2) })
+              : ''
 
           const metaParts = []
+          if (utilVal !== null) {
+            metaParts.push(
+              `<span class="cm-util-inline ${utilVal < 50 ? 'cm-util-inline--low' : ''}">${esc(
+                t(l, 'session.utilInline', { pct: utilVal })
+              )}</span>`
+            )
+          }
           if (
             typeof s.vramUsedGb === 'number' &&
             typeof s.vramTotalGb === 'number' &&
             s.vramTotalGb > 0
           ) {
             metaParts.push(
-              t(l, 'session.vram', { used: s.vramUsedGb, total: s.vramTotalGb })
+              esc(t(l, 'session.vram', { used: s.vramUsedGb, total: s.vramTotalGb }))
             )
           }
           if (typeof s.startedAt === 'number' && s.startedAt > 0) {
             metaParts.push(
-              t(l, 'session.uptime', { time: formatDuration(Math.max(0, nowMs - s.startedAt)) })
+              esc(t(l, 'session.uptime', { time: formatDuration(Math.max(0, nowMs - s.startedAt)) }))
             )
           } else if (metaParts.length === 0) {
-            metaParts.push(s.status || t(l, 'session.running'))
+            metaParts.push(esc(s.status || t(l, 'session.running')))
           }
 
+          const barFillPct = utilVal ?? 0
+          const barLowCls = barFillPct < 50 ? ' cm-util-bar-fill--low' : ''
           const stopping = busyStopTarget === target
           const sshCmd = `colab ssh -s ${target}`
 
           return `<div class="cm-session-item">
             <div class="cm-session-top">
               <div class="cm-session-left">
-                <span class="cm-live-dot" aria-hidden="true"></span>
+                <span class="cm-beacon-green" aria-hidden="true"></span>
+                <span class="cm-connected-pill">${esc(t(l, 'session.connectedBadge'))}</span>
                 <span class="cm-session-hw">${esc(hwTitle)}</span>
-                ${utilPillHtml}
               </div>
               <span class="cm-session-cu cm-num">${esc(cuText)}</span>
             </div>
-            <div class="cm-session-meta cm-num">${esc(metaParts.join(' · '))}</div>
+            <div class="cm-session-meta-row cm-num">
+              <div class="cm-session-meta-left">${metaParts.join(' <span>·</span> ')}</div>
+              ${rateText ? `<span class="cm-session-rate">${esc(rateText)}</span>` : ''}
+            </div>
+            <div class="cm-util-bar" aria-hidden="true">
+              <div class="cm-util-bar-fill${barLowCls}" style="width:${barFillPct}%"></div>
+            </div>
             <div class="cm-session-actions">
               <button class="cm-act-btn" data-act="copy-ssh" data-cmd="${esc(sshCmd)}">${esc(t(l, 'session.ssh'))}</button>
               <button class="cm-act-btn" data-act="open-web" data-target="${esc(target)}" data-endpoint="${esc(s.endpoint)}">${esc(t(l, 'session.openWeb'))}</button>
@@ -523,11 +666,55 @@ export function mountColabView(root, options = {}) {
     </section>`
   }
 
+  function renderLaunchActionRow(l, inSheet = false) {
+    const chain = normalizeChain(state.launchChain)
+    const enabledIds = chain.filter((e) => e.enabled).map((e) => e.id)
+    const lp = getLaunchProgress()
+    const isLaunching = lp?.active === true
+
+    let ctaMain = ''
+    let ctaSub = ''
+    let iconHtml = ICONS.bolt
+
+    if (isLaunching) {
+      const curTier = lp.currentTier ?? enabledIds[0] ?? 'GPU'
+      iconHtml = '<span class="cm-cta-spinner" aria-hidden="true"></span>'
+      ctaMain =
+        lp.mode === 'single'
+          ? t(l, 'launch.ctaLaunchingSingle', { tier: curTier })
+          : t(l, 'launch.ctaLaunchingLadder', { tier: curTier })
+      ctaSub = (lp.tiers?.length ? lp.tiers : enabledIds).join(' → ')
+    } else if (selectedChip && GPU_CATALOG[selectedChip] && !inSheet) {
+      const spec = GPU_CATALOG[selectedChip]
+      ctaMain = t(l, 'launch.ctaSingle', { tier: spec.label })
+      ctaSub = t(l, 'launch.singleSub', { vram: spec.vram, rate: spec.rate })
+    } else {
+      ctaMain = t(l, 'launch.ctaAuto')
+      ctaSub = enabledIds.join(' → ')
+    }
+
+    const orderAct = inSheet ? 'close-overlay' : 'open-reorder'
+    const orderActiveClass = inSheet ? ' cm-order-btn--active' : ''
+
+    return `<div class="cm-launch-row">
+      <button class="cm-cta-btn ${isLaunching ? 'cm-cta-btn--launching' : ''}" data-act="launch" ${isLaunching || enabledIds.length === 0 ? 'disabled' : ''}>
+        <span class="cm-cta-main">${iconHtml}<span>${esc(ctaMain)}</span></span>
+        <span class="cm-cta-sub cm-num">${esc(ctaSub)}</span>
+      </button>
+      <button class="cm-order-btn${orderActiveClass}" data-act="${orderAct}" aria-expanded="${activeOverlay === 'reorder'}" ${isLaunching && !inSheet ? 'disabled' : ''}>
+        ${ICONS.reorder}
+        <span>${esc(t(l, 'launch.orderBtn'))}</span>
+      </button>
+    </div>`
+  }
+
   function renderQuickLaunchCard(l) {
     const ineligible = new Set((state.eligibility?.ineligibleGpus ?? []).map((g) => g.toUpperCase()))
+    const lp = getLaunchProgress()
+    const isLaunching = lp?.active === true
     const launchMsg =
-      state.launchStatus && !state.launchStatus.active && state.launchStatus.message
-        ? `<div class="cm-launch-msg">${esc(state.launchStatus.message)}</div>`
+      lp && !lp.active && lp.message
+        ? `<div class="cm-launch-msg">${esc(lp.message)}</div>`
         : ''
 
     return `<section class="cm-card">
@@ -535,8 +722,8 @@ export function mountColabView(root, options = {}) {
         ${GPU_ORDER_KEYS.map((id) => {
           const spec = GPU_CATALOG[id]
           const locked = ineligible.has(spec.apiKey)
-          const selected = selectedChip === id && !locked
-          return `<button class="cm-gpu-chip" data-act="toggle-chip" data-tier="${id}" aria-pressed="${selected}" ${locked ? 'disabled' : ''}>${esc(spec.label)}</button>`
+          const selected = selectedChip === id && !locked && !isLaunching
+          return `<button class="cm-gpu-chip" data-act="toggle-chip" data-tier="${id}" aria-pressed="${selected}" ${locked || isLaunching ? 'disabled' : ''}>${esc(spec.label)}</button>`
         }).join('')}
       </div>
       ${renderLaunchActionRow(l, false)}
@@ -802,7 +989,6 @@ export function mountColabView(root, options = {}) {
 
     const rows = [...listEl.querySelectorAll('.cm-reorder-row')]
 
-    // HTML5 drag-and-drop
     for (const row of rows) {
       const idx = Number(row.getAttribute('data-reorder-idx'))
       row.addEventListener('dragstart', (ev) => {
@@ -837,7 +1023,6 @@ export function mountColabView(root, options = {}) {
         render()
       })
 
-      // Keyboard reordering (ArrowUp / ArrowDown)
       row.addEventListener('keydown', (ev) => {
         if (ev.key === 'ArrowUp' && idx > 0) {
           ev.preventDefault()
@@ -849,7 +1034,6 @@ export function mountColabView(root, options = {}) {
       })
     }
 
-    // Pointer drag on grip handle for reliable Electron / touch dragging
     const handles = listEl.querySelectorAll('[data-drag-handle]')
     for (const handle of handles) {
       handle.addEventListener('pointerdown', (ev) => {
@@ -922,6 +1106,7 @@ export function mountColabView(root, options = {}) {
     if (activeOverlay === 'reorder') {
       bindReorderInteractions()
     }
+    syncLaunchTickTimer()
   }
 
   root.addEventListener('click', (ev) => {
@@ -946,8 +1131,10 @@ export function mountColabView(root, options = {}) {
         render()
         break
       case 'open-reorder':
-        activeOverlay = 'reorder'
-        render()
+        if (!isLaunchingNow()) {
+          activeOverlay = 'reorder'
+          render()
+        }
         break
       case 'close-overlay':
         activeOverlay = null
@@ -990,6 +1177,7 @@ export function mountColabView(root, options = {}) {
         break
       }
       case 'toggle-chip': {
+        if (isLaunchingNow()) break
         const tier = target.getAttribute('data-tier')
         selectedChip = selectedChip === tier ? null : tier
         render()
@@ -997,6 +1185,9 @@ export function mountColabView(root, options = {}) {
       }
       case 'launch':
         void doLaunch()
+        break
+      case 'cancel-launch':
+        void doCancelLaunch()
         break
       case 'toggle-priority': {
         const tier = target.getAttribute('data-tier')

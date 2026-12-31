@@ -62,9 +62,10 @@ jobs:
             summarizeAvailabilityByHour,
             toggleTierInChain
           } from './src/allocator.ts'
+          import { createLaunchCoordinator } from './src/launch.ts'
           import { createRefreshRunner, resolveColabBin } from './src/refresh.ts'
           import { buildEfficiencySeries, summarizeAvailability24h } from './panel/charts.mjs'
-          import { formatDuration, formatRelativeTime, resolveLang, t } from './panel/i18n.mjs'
+          import { formatDuration, formatElapsedTimer, formatRelativeTime, resolveLang, t } from './panel/i18n.mjs'
 
           // activeRefresh recovery check
           let ready = false
@@ -134,6 +135,18 @@ jobs:
           assert.equal(resolveLang('auto', 'zh-CN'), 'zh-CN')
           assert.equal(t('zh-CN', 'eff.title'), '算力效率')
           assert.equal(formatDuration(24 * 60_000), '24m')
+          assert.equal(formatElapsedTimer(12_000), '00:12')
           assert.equal(formatRelativeTime('en', 1000, 5000), 'just now')
+
+          const lc = createLaunchCoordinator()
+          const seen = []
+          const lr = await lc.run({
+            mode: 'ladder',
+            tiers: ['G4', 'A100'],
+            onProgress: (p) => seen.push(p ? p.currentTier : null),
+            tryTier: async (tier) => (tier === 'G4' ? { kind: 'skip', reason: 'capacity' } : { kind: 'ok' })
+          })
+          assert.equal(lr.acquiredTier, 'A100')
+          assert.equal(seen[seen.length - 1], null)
           console.log('✓ All CI assertions passed')
           JS

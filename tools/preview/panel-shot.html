@@ -31,58 +31,53 @@
       const params = new URLSearchParams(location.search)
       const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
       const lang = params.get('lang') === 'en' ? 'en' : 'zh-CN'
+      const modeState = params.get('state') || 'connected' // connected | idle | launching | empty
       const overlay = params.get('overlay') || null // null | 'reorder' | 'settings'
       const showLogs = params.get('logs') === '1'
-      const idle = params.get('idle') === '1'
       document.documentElement.lang = lang
       document.documentElement.className = theme
 
-      // Fixed reference timestamp for deterministic 14-slot 7D alignment
       const now = new Date(2026, 11, 20, 17, 30, 0).getTime()
       const HOUR = 60 * 60 * 1000
       const SLOT = 12 * HOUR
       const endMs = Math.ceil(now / SLOT) * SLOT
       const startMs = endMs - 14 * SLOT
 
-      // 14 slots matching the visual rhythm of colab-b-final-main.jpg:
-      // slots 5, 11, 12 are idle (deltaCu === 0 -> strictly empty!)
-      // slots 4 and 10 have tall burn with low util (exposes empty burn!)
       const slotSpecs = [
         { slot: 0, cu: 10.6, util: 78, src: 'nvidia-smi' },
         { slot: 1, cu: 16.4, util: 84, src: 'nvidia-smi' },
         { slot: 2, cu: 12.2, util: 82, src: 'nvidia-smi' },
         { slot: 3, cu: 18.8, util: 86, src: 'nvidia-smi' },
         { slot: 4, cu: 16.2, util: 22, src: 'nvidia-smi' },
-        // slot 5: idle (empty)
         { slot: 6, cu: 9.8, util: 76, src: 'nvidia-smi' },
         { slot: 7, cu: 13.8, util: 80, src: 'nvidia-smi' },
         { slot: 8, cu: 14.0, util: 85, src: 'nvidia-smi' },
         { slot: 9, cu: 17.6, util: 88, src: 'nvidia-smi' },
         { slot: 10, cu: 15.8, util: 20, src: 'kernel-state' },
-        // slots 11, 12: idle (empty)
         { slot: 12, cu: 10.4, util: 77, src: 'nvidia-smi' },
         { slot: 13, cu: 16.6, util: 86, src: 'nvidia-smi' }
       ]
 
-      // Scale so totalCu = 142.4 CU and weighted avg ≈ 71%
       const rawTotal = slotSpecs.reduce((s, x) => s + x.cu, 0)
       const scale = 142.4 / rawTotal
       let bal = 1097.27
-      const usagePoints = slotSpecs.map((item) => {
-        const deltaCu = Number((item.cu * scale).toFixed(2))
-        bal = Number((bal - deltaCu).toFixed(2))
-        return {
-          at: startMs + item.slot * SLOT + 3 * HOUR,
-          deltaCu,
-          usageRate: 11.7,
-          balance: bal,
-          utilPct: item.util,
-          utilSource: item.src,
-          hardware: 'A100'
-        }
-      })
+      const usagePoints =
+        modeState === 'empty'
+          ? []
+          : slotSpecs.map((item) => {
+              const deltaCu = Number((item.cu * scale).toFixed(2))
+              bal = Number((bal - deltaCu).toFixed(2))
+              return {
+                at: startMs + item.slot * SLOT + 3 * HOUR,
+                deltaCu,
+                usageRate: 11.7,
+                balance: bal,
+                utilPct: item.util,
+                utilSource: item.src,
+                hardware: 'A100'
+              }
+            })
 
-      // 24h availability bars matching colab-b-final-main.jpg pattern
       const availPattern = [
         'ok', 'ok', 'cap', 'ok', 'ok', null,
         'ok', 'ok', 'cap', 'ok', 'ok', 'ok',
@@ -115,14 +110,16 @@
               { id: 'T4', enabled: true }
             ]
 
+      const isConnected = modeState === 'connected'
+      const isLaunching = modeState === 'launching'
+
       const sampleState = {
         status: 'ok',
         balance: 954.87,
-        usageRate: idle ? 0 : 11.7,
-        activeAssignments: idle ? 0 : 1,
-        sessions: idle
-          ? []
-          : [
+        usageRate: isConnected ? 11.7 : 0,
+        activeAssignments: isConnected ? 1 : 0,
+        sessions: isConnected
+          ? [
               {
                 name: 'gpu-train',
                 endpoint: 'm-s-demo-a100-9f2a',
@@ -138,7 +135,8 @@
                 startedAt: now - 24 * 60_000,
                 sessionCuSpent: 4.68
               }
-            ],
+            ]
+          : [],
         usagePoints,
         dailyUsage: [],
         availability,
@@ -148,7 +146,17 @@
           eligibleTpus: ['V6E1']
         },
         launchChain,
-        launchStatus: null,
+        launchProgress: isLaunching
+          ? {
+              active: true,
+              mode: 'ladder',
+              startedAt: now - 12_000,
+              tiers: ['G4', 'A100', 'L4', 'T4'],
+              currentTier: 'A100',
+              skippedTiers: { G4: 'capacity' },
+              message: null
+            }
+          : null,
         lastUpdated: now - 15_000,
         error: null,
         errorKind: 'none',

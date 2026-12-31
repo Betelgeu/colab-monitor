@@ -90,7 +90,15 @@ Automatically activates on `html.dark` or `@media (prefers-color-scheme: dark)` 
 
 ---
 
-## 4. Spacing Grid, Radii & Motion
+## 4. Three-State Runtime Visual System & Motion 1 Tokens
+
+Colab Monitor separates the three runtime lifecycles with distinct color temperature, border grammar, and restrained 60fps micro-motion (all automatically paused under `prefers-reduced-motion: reduce`):
+
+| State | Header Pill | Instance Card Grammar | Motion |
+|---|---|---|---|
+| **1. Idle (`未连接`)** | Muted gray dot + `未连接` / `Idle` | Recessed surface (`--cm-idle-bg`) + `1px dashed` border (`--cm-idle-border`), hollow gray ring + `待命` badge; no SSH/Web/Stop actions | Static / zero visual noise |
+| **2. Launching (`开卡中`)** | Amber pulsing dot + `开卡中` / `Launching` | **Motion 1 (Amber Breathing + Step-by-Step Ladder)**: `1.5px` warm amber border (`--cm-amber-border`), subtle amber top gradient (`--cm-amber-card-bg`), slow shimmer sweep (`2.8s`), dual-ring amber beacon (`1.6s`), live `MM:SS` timer, clickable `取消` button, 4-tier stepper (`skip` / `active` / `pending`), and sweeping indeterminate amber progress track (`1.5s`) | `cm-amber-shimmer`, `cm-ping-soft`, `cm-step-breathe`, `cm-sweep-indet`, `cm-cta-spinner` |
+| **3. Connected (`运行中`)** | Emerald pulsing dot + `运行中 · <rate>/h` | `1.5px` emerald border (`--cm-green-border`), subtle emerald top mist (`--cm-green-card-bg`), dual-ring green beacon (`2.2s`), `已连接` pill, live GPU utilization/VRAM/uptime + right-aligned hourly rate, `4px` utilization progress bar, and `终端 SSH` / `打开网页` / coral-red tinted `停止` | Subtle green beacon pulse (`2.2s`) |
 
 - **Base Grid**: Strict `4px / 8px` spacing scale (`--cm-space-1: 4px`, `--cm-space-2: 8px`, `--cm-space-3: 12px`, `--cm-space-4: 16px`).
 - **Radii**:
@@ -99,11 +107,7 @@ Automatically activates on `html.dark` or `@media (prefers-color-scheme: dark)` 
   - Buttons & Chips: `10px` (`--cm-radius-btn`) / `12px` primary CTA (`--cm-radius-cta`)
   - Segmented Control Track: `8px`, active thumb: `6px`
   - Pills, Capsules, Status Bars, Toggles: `999px` (`--cm-radius-pill`)
-- **Restrained Micro-Motion**:
-  - Interactive press: `transform: scale(0.985)` over `110ms ease`.
-  - Bottom sheet / drawer entrance: `220ms cubic-bezier(0.22, 1, 0.36, 1)`.
-  - Online status dot: subtle `2.2s` breathing halo; zero flashy shimmer or bouncing loops.
-  - Honors `prefers-reduced-motion: reduce`.
+- **Empty State Restraint**: When Compute Efficiency has zero burn in the selected range, omit the card subtitle completely and display a single quiet centered message inside the chart area—never duplicate the empty caption.
 
 ---
 

@@ -2,23 +2,34 @@
 
 [English](README.md) · **简体中文**
 
-把 Google Colab 的算力消耗、GPU 利用率、放货规律和一键开卡塞进 Orca 侧边栏，干干净净，一眼看完。
+把 Google Colab 的算力消耗、GPU 利用率、放货规律和一键顺位开卡放进 Orca 侧边栏，干干净净，一眼看完。
+
+### 三态实时反馈（未连接 · 开卡中 · 已连接）
 
 <table>
   <tr>
-    <td align="center"><img src="media/zh-main-light.png" alt="浅色主界面" width="230" /><br /><sub>浅色主界面</sub></td>
-    <td align="center"><img src="media/zh-main-dark.png" alt="深色主界面" width="230" /><br /><sub>深色主界面</sub></td>
-    <td align="center"><img src="media/zh-reorder.png" alt="开卡顺位调整" width="230" /><br /><sub>拖拽调整开卡顺位</sub></td>
-    <td align="center"><img src="media/zh-settings.png" alt="设置抽屉" width="230" /><br /><sub>低频设置与记录收纳</sub></td>
+    <td align="center"><img src="media/zh-state-idle.png" alt="未连接待命态" width="240" /><br /><sub>未连接 · 待命</sub></td>
+    <td align="center"><img src="media/zh-state-launching.png" alt="开卡中顺位步进" width="240" /><br /><sub>开卡中 · 琥珀呼吸与顺位步进</sub></td>
+    <td align="center"><img src="media/zh-main-light.png" alt="已连接运行态" width="240" /><br /><sub>已连接 · 实时利用与计费提醒</sub></td>
   </tr>
 </table>
 
-## 它帮你解决什么
+### 深色主题、顺位调整与设置
 
-- **一眼揪出空烧浪费**：算力效率水位柱把「消耗 CU（外框高度）」和「真实 GPU 利用率（内部水位）」画在同一根柱子里，空闲时段留白不造假，壳高水浅马上能看出来。
-- **知道几点容易抢到卡**：按 24 小时统计各型号（`G4 / A100 / L4 / T4`）本机开卡成功率，避开经常无货的时间段。
-- **运行中实例随手管**：实时显示 GPU 利用率、显存、已运行时长与本次已耗 CU，直接复制 `终端 SSH`、`打开网页` 或红字 `停止`。
-- **一键顺位开卡**：点上方型号芯片可单卡直连，不选则按自定义顺延链（如 `G4 → A100 → L4 → T4`）自动尝试；点「⇅ 顺位」即可拖拽排序或开关指定卡。
+<table>
+  <tr>
+    <td align="center"><img src="media/zh-main-dark.png" alt="深色主界面" width="240" /><br /><sub>深色主界面</sub></td>
+    <td align="center"><img src="media/zh-reorder.png" alt="顺位调整浮层" width="240" /><br /><sub>拖拽调整开卡顺位</sub></td>
+    <td align="center"><img src="media/zh-settings.png" alt="设置抽屉" width="240" /><br /><sub>低频设置与记录收纳</sub></td>
+  </tr>
+</table>
+
+## 核心亮点
+
+- **三态一眼区分，防忘关不白烧**：顶栏与实例卡随状态自动切换——未连接安静待命，开卡中琥珀呼吸并实时展示跳过/尝试中的 GPU 与计时（随时可点「取消」中止），已连接则以翡翠绿微光与 `运行中 · 11.7/h` 提醒正在计费。
+- **水位柱状图揪出空烧**：外框高度代表消耗 CU，内部水位代表真实 GPU 利用率（`≥50%` 绿、`<50%` 灰），空闲时段留白不造假，壳高水浅一眼就能看见。
+- **24 小时开卡成功率**：按时段统计 `G4 / A100 / L4 / T4` 本机放货规律，避开经常无货的窗口期。
+- **一键顺位开卡 + 随手管实例**：点型号芯片可单卡直连，不选则按自定义顺延链（如 `G4 → A100 → L4 → T4`）依次尝试；在线实例支持一键复制 `终端 SSH`、`打开网页` 或珊瑚红 `停止`。
 
 ## 两步安装
 
@@ -28,7 +39,7 @@
 pip install google-colab-cli && colab whoami
 ```
 
-2. 在 Orca 中安装本插件，按提示确认权限后点击底部状态栏 **Colab** 即可使用：
+2. 在 Orca 中安装插件，按提示确认权限后点击底部状态栏 **Colab** 即可使用：
 
 ```bash
 orca plugin install https://github.com/Betelgeu/colab-monitor.git

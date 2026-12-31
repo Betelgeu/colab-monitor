@@ -6,6 +6,8 @@ export type GpuTierId = 'G4' | 'A100' | 'L4' | 'T4'
 
 export type UtilSource = 'nvidia-smi' | 'kernel-state'
 
+export type SkipReason = 'capacity' | 'entitlement' | 'timeout' | 'error'
+
 export interface PriorityTierEntry {
   id: GpuTierId
   enabled: boolean
@@ -52,12 +54,13 @@ export interface ColabEligibility {
   eligibleTpus: string[]
 }
 
-export interface LaunchStatus {
+export interface LaunchProgress {
   active: boolean
-  mode: 'single' | 'ladder'
-  tiers: GpuTierId[]
-  tryingTier: GpuTierId | null
+  mode: 'ladder' | 'single'
   startedAt: number
+  tiers: GpuTierId[]
+  currentTier: GpuTierId | null
+  skippedTiers: Partial<Record<GpuTierId, SkipReason>>
   message: string | null
 }
 
@@ -88,7 +91,7 @@ export interface ColabSnapshot {
   availability: AvailabilityRecord[]
   eligibility: ColabEligibility | null
   launchChain: PriorityTierEntry[]
-  launchStatus: LaunchStatus | null
+  launchProgress: LaunchProgress | null
   lastUpdated: number | null
   error: string | null
   errorKind: 'none' | 'missing_cli' | 'auth' | 'command'
