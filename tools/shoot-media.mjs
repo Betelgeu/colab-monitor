@@ -157,6 +157,17 @@ try {
   await shoot('screenshot.html?theme=dark&scene=overview', 'screenshot-dark.png', 1280, 800, 2, false)
   await shoot('screenshot.html?theme=light&scene=overview', 'screenshot-light.png', 1280, 800, 2, false)
   await shoot('screenshot.html?theme=dark&scene=trends', 'screenshot-trends.png', 1280, 800, 2, false)
+
+  // Live 380px sidebar shots for README (zh-CN & en)
+  await shoot('panel-shot.html?lang=zh-CN&theme=light', 'zh-main-light.png', 380, 710, 2, false)
+  await shoot('panel-shot.html?lang=zh-CN&theme=dark', 'zh-main-dark.png', 380, 710, 2, false)
+  await shoot('panel-shot.html?lang=zh-CN&theme=light&overlay=reorder', 'zh-reorder.png', 380, 710, 2, false)
+  await shoot('panel-shot.html?lang=zh-CN&theme=light&overlay=settings&logs=1', 'zh-settings.png', 380, 740, 2, false)
+
+  await shoot('panel-shot.html?lang=en&theme=light', 'en-main-light.png', 380, 710, 2, false)
+  await shoot('panel-shot.html?lang=en&theme=dark', 'en-main-dark.png', 380, 710, 2, false)
+  await shoot('panel-shot.html?lang=en&theme=light&overlay=reorder', 'en-reorder.png', 380, 710, 2, false)
+  await shoot('panel-shot.html?lang=en&theme=light&overlay=settings&logs=1', 'en-settings.png', 380, 740, 2, false)
   ws.close()
 } finally {
   chrome.kill('SIGKILL')

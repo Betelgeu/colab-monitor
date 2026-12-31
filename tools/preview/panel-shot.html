@@ -30,9 +30,11 @@
 
       const params = new URLSearchParams(location.search)
       const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
+      const lang = params.get('lang') === 'en' ? 'en' : 'zh-CN'
       const overlay = params.get('overlay') || null // null | 'reorder' | 'settings'
       const showLogs = params.get('logs') === '1'
       const idle = params.get('idle') === '1'
+      document.documentElement.lang = lang
       document.documentElement.className = theme
 
       // Fixed reference timestamp for deterministic 14-slot 7D alignment
@@ -154,7 +156,7 @@
         refreshing: false,
         idleSinceByEndpoint: {},
         settings: {
-          language: 'zh-CN',
+          language: lang,
           autoRefresh: true,
           refreshIntervalSec: 300,
           lowBalanceThreshold: 50,
@@ -165,7 +167,7 @@
 
       mountColabView(document.getElementById('app'), {
         initialState: sampleState,
-        initialLocale: 'zh-CN',
+        initialLocale: lang,
         initialRange: '7D',
         initialOverlay: overlay,
         initialShowLogs: showLogs,
