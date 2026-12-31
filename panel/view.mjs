@@ -1,144 +1,34 @@
-// Interactive HTML view for Colab Monitor (shared by Orca isolated frame and preview harness).
-import { buildExpiryRatio, buildSparklineSvg, buildTrendChartSvg } from './charts.mjs'
-import { formatRelativeTime, resolveLang, t } from './i18n.mjs'
-import { animateNumbers, updateTabIndicator } from './motion.mjs'
+// Apple Precision HTML View for Colab Monitor (shared by Orca panel and preview harness).
+import { buildEfficiencySeries, summarizeAvailability24h } from './charts.mjs'
+import { formatDuration, formatRangeLabel, formatRelativeTime, resolveLang, t } from './i18n.mjs'
 
-const DAY_MS = 24 * 60 * 60 * 1000
-const EXPIRATION_DAYS = 90
-
-const LAUNCH_PRESETS = {
-  'best-gpu': ['G4', 'A100-80', 'A100-40', 'L4', 'T4'],
-  'big-vram': ['G4', 'A100-80', 'A100-40'],
-  'value-gpu': ['L4', 'T4'],
-  'g4-only': ['G4'],
-  'a100-only': ['A100-80', 'A100-40']
+const GPU_CATALOG = {
+  G4: { id: 'G4', apiKey: 'G4', label: 'G4', vram: '96G', rate: '15.0/h' },
+  A100: { id: 'A100', apiKey: 'A100', label: 'A100', vram: '80G', rate: '11.7/h' },
+  L4: { id: 'L4', apiKey: 'L4', label: 'L4', vram: '24G', rate: '2.2/h' },
+  T4: { id: 'T4', apiKey: 'T4', label: 'T4', vram: '16G', rate: '1.2/h' }
 }
 
-const ALL_TIER_BUTTONS = [
-  { id: 'G4', apiKey: 'G4', label: 'G4 96G' },
-  { id: 'A100-80', apiKey: 'A100', label: 'A100 80G' },
-  { id: 'A100-40', apiKey: 'A100', label: 'A100 40G' },
-  { id: 'L4', apiKey: 'L4', label: 'L4 24G' },
-  { id: 'T4', apiKey: 'T4', label: 'T4 16G' },
-  { id: 'TPU-V6E1', apiKey: 'V6E1', label: 'TPU v6e' }
-]
+const GPU_ORDER_KEYS = ['G4', 'A100', 'L4', 'T4']
 
-const ACCELERATORS = [
-  {
-    id: 'H100',
-    apiKey: 'H100',
-    label: 'H100',
-    arch: 'Hopper',
-    vram: '80 GB HBM3',
-    bw: '3.35 TB/s',
-    bf16: '989 TFLOPS',
-    cli: 'colab new --gpu H100',
-    rateMin: 18.0,
-    rateMax: 18.0,
-    noteEn: 'Fastest training & benchmarks (usually Pro+)',
-    noteZh: '极速重算力（多限 Pro+）'
-  },
-  {
-    id: 'G4',
-    apiKey: 'G4',
-    label: 'G4 (RTX PRO 6000)',
-    arch: 'Blackwell',
-    vram: '96 GB GDDR7',
-    bw: '1.60 TB/s',
-    bf16: '500 TFLOPS',
-    cli: 'colab new --gpu G4',
-    rateMin: 8.9,
-    rateMax: 9.0,
-    noteEn: 'Largest VRAM (96 GB) + native FP4/FP8',
-    noteZh: '显存最大（96 GB）+ 原生 FP4/FP8'
-  },
-  {
-    id: 'A100-80',
-    apiKey: 'A100',
-    label: 'A100 (80GB)',
-    arch: 'Ampere',
-    vram: '80 GB HBM2e',
-    bw: '2.04 TB/s',
-    bf16: '312 TFLOPS',
-    cli: 'colab new --gpu A100 --high-mem',
-    rateMin: 6.8,
-    rateMax: 12.8,
-    noteEn: 'LLM fine-tuning & high-memory training',
-    noteZh: '大模型微调经典主力'
-  },
-  {
-    id: 'A100-40',
-    apiKey: 'A100',
-    label: 'A100 (40GB)',
-    arch: 'Ampere',
-    vram: '40 GB HBM2e',
-    bw: '1.56 TB/s',
-    bf16: '312 TFLOPS',
-    cli: 'colab new --gpu A100',
-    rateMin: 5.3,
-    rateMax: 6.8,
-    noteEn: 'Medium-scale training & evaluations',
-    noteZh: '中型训练与评测'
-  },
-  {
-    id: 'L4',
-    apiKey: 'L4',
-    label: 'L4',
-    arch: 'Ada Lovelace',
-    vram: '24 GB GDDR6',
-    bw: '300 GB/s',
-    bf16: '121 TFLOPS',
-    cli: 'colab new --gpu L4',
-    rateMin: 1.5,
-    rateMax: 3.0,
-    noteEn: 'Best value workhorse for video, ASR & LoRA',
-    noteZh: '性价比主力（音视频 / ASR / LoRA）'
-  },
-  {
-    id: 'T4',
-    apiKey: 'T4',
-    label: 'T4',
-    arch: 'Turing',
-    vram: '16 GB GDDR6',
-    bw: '320 GB/s',
-    bf16: '65 TFLOPS (FP16)',
-    cli: 'colab new --gpu T4',
-    rateMin: 1.0,
-    rateMax: 1.3,
-    noteEn: 'Lowest burn rate for lightweight inference',
-    noteZh: '最省额度，适合轻量推理'
-  },
-  {
-    id: 'TPU-V6E1',
-    apiKey: 'V6E1',
-    label: 'TPU v6e-1',
-    arch: 'Trillium',
-    vram: '32 GB HBM3',
-    bw: '1.64 TB/s',
-    bf16: '918 TFLOPS',
-    cli: 'colab new --tpu V6E1',
-    rateMin: 2.0,
-    rateMax: 3.5,
-    noteEn: 'Near-H100 BF16 speed for JAX / XLA',
-    noteZh: 'JAX/XLA 算力直逼 H100'
-  }
+const DEFAULT_CHAIN = [
+  { id: 'G4', enabled: true },
+  { id: 'A100', enabled: true },
+  { id: 'L4', enabled: true },
+  { id: 'T4', enabled: true }
 ]
 
 const ICONS = {
   refresh:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
-  external:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
-  cloud:
-    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>',
-  alert:
-    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
-  zap:
-    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>',
-  copy:
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
-  rocket:
-    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/></svg>'
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+  settings:
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>',
+  bolt:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M13.2 2.4 4.5 13.3a.8.8 0 0 0 .62 1.3h5.4l-.8 6.8a.6.6 0 0 0 1.07.44l8.7-10.9a.8.8 0 0 0-.62-1.3h-5.4l.8-6.8a.6.6 0 0 0-1.07-.44Z"/></svg>',
+  reorder:
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14"/><path d="m4 9 4-4 4 4"/><path d="M16 19V5"/><path d="m12 15 4 4 4-4"/></svg>',
+  grip:
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="5" y1="8" x2="19" y2="8"/><line x1="5" y1="12" x2="19" y2="12"/><line x1="5" y1="16" x2="19" y2="16"/></svg>'
 }
 
 function esc(value) {
@@ -149,264 +39,71 @@ function esc(value) {
     .replaceAll('"', '&quot;')
 }
 
-function buildNotebookUrl(endpoint) {
+function normalizeChain(chain) {
+  const out = []
+  const seen = new Set()
+  if (Array.isArray(chain)) {
+    for (const item of chain) {
+      if (!item || !GPU_CATALOG[item.id] || seen.has(item.id)) continue
+      seen.add(item.id)
+      out.push({ id: item.id, enabled: item.enabled !== false })
+    }
+  }
+  for (const id of GPU_ORDER_KEYS) {
+    if (!seen.has(id)) out.push({ id, enabled: true })
+  }
+  if (!out.some((e) => e.enabled)) out[0].enabled = true
+  return out
+}
+
+function formatHardwareTitle(session) {
+  const hw = String(session.hardware ?? 'GPU').trim()
+  const vram =
+    typeof session.vramTotalGb === 'number' && session.vramTotalGb > 0
+      ? `${session.vramTotalGb}G`
+      : GPU_CATALOG[hw.toUpperCase()]?.vram ?? null
+  return vram ? `${hw} · ${vram}` : hw
+}
+
+function buildColabNotebookFallbackUrl(endpoint) {
   const host = 'https://colab.research.google.com'
   const backendPath = `/tun/m/${endpoint}`
   return `${host}/notebooks/empty.ipynb?dbu=${encodeURIComponent(backendPath)}#datalabBackendUrl=${host}${backendPath}`
 }
 
-function formatHours(hours) {
-  if (!Number.isFinite(hours) || hours < 0) return '--'
-  if (hours >= 100) return `${Math.round(hours)}h`
-  if (hours >= 1) return `${hours.toFixed(1)}h`
-  return `${Math.max(0, Math.round(hours * 60))}m`
-}
-
-function formatRateRange(balance, spec) {
-  if (balance <= 0) return '0h'
-  const minH = balance / spec.rateMax
-  const maxH = balance / spec.rateMin
-  if (Math.abs(spec.rateMax - spec.rateMin) < 0.05) return `~${formatHours(minH)}`
-  return `${formatHours(minH)}–${formatHours(maxH)}`
-}
-
-function formatShortDate(ms) {
-  const d = new Date(ms)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-function getRecentGrantDates(nowMs, billingDay) {
-  const clamped = Math.max(1, Math.min(28, Math.floor(billingDay)))
-  const now = new Date(nowMs)
-  const out = []
-  for (let offset = 0; offset <= 3; offset++) {
-    const dt = new Date(now.getFullYear(), now.getMonth() - offset, clamped, 0, 0, 0, 0)
-    const ts = dt.getTime()
-    if (ts <= nowMs && ts + EXPIRATION_DAYS * DAY_MS > nowMs) out.push(ts)
-  }
-  return out
-}
-
-function estimateExpiration(state) {
-  const { balance, earliestObservedAt, settings } = state
-  const monthlyCu = settings?.planMonthlyCu ?? 200
-  const billingDay = settings?.billingDay ?? 0
-  const nowMs = Date.now()
-  if (balance === null || balance <= 0 || monthlyCu <= 0) return null
-
-  const hasBillingDay = Number.isFinite(billingDay) && billingDay >= 1 && billingDay <= 28
-  let grantDates
-  let source
-  if (hasBillingDay) {
-    grantDates = getRecentGrantDates(nowMs, billingDay)
-    source = 'billing_day'
-  } else {
-    const anchor = earliestObservedAt ?? nowMs
-    const rawDates = getRecentGrantDates(nowMs, new Date(anchor).getDate())
-    const filtered = rawDates.filter((ts) => ts >= anchor - DAY_MS)
-    grantDates = filtered.length > 0 ? filtered : rawDates.slice(0, 1)
-    source = 'observed'
-  }
-  if (grantDates.length === 0) return null
-
-  let remaining = balance
-  const batches = []
-  for (const grantedAt of grantDates) {
-    if (remaining <= 0.005) break
-    const alloc = Math.min(monthlyCu, remaining)
-    const expiresAt = grantedAt + EXPIRATION_DAYS * DAY_MS
-    batches.push({
-      grantedAt,
-      expiresAt,
-      remainingCu: Number(alloc.toFixed(2)),
-      daysLeft: Math.max(0, Math.ceil((expiresAt - nowMs) / DAY_MS))
-    })
-    remaining -= alloc
-  }
-  if (remaining > 0.005 && batches.length > 0) {
-    batches[0].remainingCu = Number((batches[0].remainingCu + remaining).toFixed(2))
-  }
-  batches.sort((a, b) => a.expiresAt - b.expiresAt)
-  return {
-    source,
-    rollingCapCu: monthlyCu * 3,
-    soonestExpiresAt: batches[0].expiresAt,
-    soonestDaysLeft: batches[0].daysLeft,
-    soonestCu: batches[0].remainingCu,
-    batches
-  }
-}
-
-function getHealth(state, expiry) {
-  if (state.status === 'error') return 'critical'
-  if (state.balance === null) return 'unknown'
-  if (state.balance < (state.settings?.lowBalanceThreshold ?? 50)) return 'critical'
-  const rate = state.usageRate ?? 0
-  if (rate >= 5 || (expiry && expiry.soonestDaysLeft <= 14)) return 'strained'
-  if (rate > 0 || state.activeAssignments > 0) return 'busy'
-  return 'ok'
-}
-
-function computeHistoryStats(history) {
-  if (!Array.isArray(history) || history.length === 0) {
-    return { maxBal: null, minBal: null, totalSpent: 0, peakRate: 0 }
-  }
-  let maxBal = history[0].balance
-  let minBal = history[0].balance
-  let totalSpent = 0
-  let peakRate = history[0].usageRate
-  for (let i = 0; i < history.length; i++) {
-    const s = history[i]
-    if (s.balance > maxBal) maxBal = s.balance
-    if (s.balance < minBal) minBal = s.balance
-    if (s.usageRate > peakRate) peakRate = s.usageRate
-    if (i > 0) {
-      const diff = history[i - 1].balance - s.balance
-      if (diff > 0) totalSpent += diff
-    }
-  }
-  return { maxBal, minBal, totalSpent, peakRate }
-}
-
-function summarizeHeatmap(records, filter) {
-  const buckets = Array.from({ length: 24 }, (_, hour) => ({ hour, ok: 0, total: 0, rate: null }))
-  for (const r of records ?? []) {
-    if (filter !== 'ALL' && r.tier !== filter) continue
-    if (r.outcome === 'entitlement') continue
-    const h = Math.max(0, Math.min(23, Math.floor(r.hour)))
-    buckets[h].total += 1
-    if (r.outcome === 'ok') buckets[h].ok += 1
-  }
-  for (const b of buckets) {
-    b.rate = b.total > 0 ? b.ok / b.total : null
-  }
-  return buckets
-}
-
 export function mountColabView(root, options = {}) {
   const api = options.api
   const openExternal = options.openExternal ?? (() => {})
-  const isPreview = options.preview === true
+  const nowProvider = options.nowProvider ?? (() => Date.now())
+
   let state = options.initialState ?? null
-  let activeTab = options.initialTab ?? 'overview'
-  let expandedGpu = options.initialExpandedGpu ?? null
-  let selectedPreset = 'best-gpu'
-  let selectedTiers = [...LAUNCH_PRESETS['best-gpu']]
-  let heatmapFilter = 'ALL'
-  let busyAction = null
-  let confirmStopAll = false
+  let orcaLocale = options.initialLocale ?? 'zh-CN'
+  let effRange = options.initialRange ?? '7D'
+  let availFilter = options.initialAvailFilter ?? 'ALL'
+  let selectedChip = options.initialSelectedChip ?? null
+  let activeOverlay = options.initialOverlay ?? null // null | 'reorder' | 'settings'
+  let showLogsInSettings = options.initialShowLogs === true
+  let busyStopTarget = null
   let toastText = null
   let toastTimer = 0
-  let orcaLocale = options.initialLocale ?? 'en'
-  let sparkPoints = []
-  let trendPoints = []
-
-  const prefersReduced = () =>
-    isPreview ||
-    (typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-
-  function showToast(text) {
-    toastText = text
-    if (toastTimer) clearTimeout(toastTimer)
-    render(true)
-    toastTimer = setTimeout(() => {
-      toastText = null
-      render(true)
-    }, 2200)
-  }
+  let dragFromIndex = null
+  let dragOverIndex = null
 
   function lang() {
     return resolveLang(state?.settings?.language, orcaLocale)
   }
 
-  async function doRefresh() {
-    if (!api || busyAction) return
-    busyAction = 'refresh'
-    render(true)
-    try {
-      state = await api.request('colab.refresh', { silent: false, locale: orcaLocale })
-      showToast(t(lang(), 'toast.refreshed'))
-    } finally {
-      busyAction = null
-      render(false)
-    }
+  function showToast(text) {
+    toastText = text
+    if (toastTimer) clearTimeout(toastTimer)
+    render()
+    toastTimer = setTimeout(() => {
+      toastText = null
+      render()
+    }, 2200)
   }
 
-  async function doLaunch(mode, tiersOverride) {
-    if (!api || busyAction) return
-    const tiers = tiersOverride ?? selectedTiers
-    if (tiers.length === 0) return
-    busyAction = mode === 'waitlist' ? 'waitlist' : 'launch'
-    render(true)
-    try {
-      state = await api.request('colab.launch', { tiers, mode })
-      showToast(t(lang(), mode === 'waitlist' ? 'toast.waitStarted' : 'toast.launchDone'))
-    } finally {
-      busyAction = null
-      render(false)
-    }
-  }
-
-  async function doCancelWaitlist() {
-    if (!api) return
-    state = await api.request('colab.cancelWaitlist')
-    showToast(t(lang(), 'toast.waitCancelled'))
-  }
-
-  async function doClaimSession(endpoint) {
-    if (!api) return
-    state = await api.request('colab.claimSession', { endpoint })
-    showToast(t(lang(), 'toast.claimed'))
-  }
-
-  async function doStopOne(target) {
-    if (!api || busyAction) return
-    busyAction = `stop:${target}`
-    render(true)
-    try {
-      state = await api.request('colab.stopSession', { target })
-      showToast(t(lang(), 'toast.stopped'))
-    } finally {
-      busyAction = null
-      render(false)
-    }
-  }
-
-  async function doStopAll() {
-    if (!api || busyAction) return
-    confirmStopAll = false
-    busyAction = 'stop-all'
-    render(true)
-    try {
-      state = await api.request('colab.stopAll')
-      showToast(t(lang(), 'toast.stopped'))
-    } finally {
-      busyAction = null
-      render(false)
-    }
-  }
-
-  async function doClearHistory() {
-    if (!api) return
-    state = await api.request('colab.clearHistory')
-    showToast(t(lang(), 'toast.cleared'))
-  }
-
-  async function doClearAvailability() {
-    if (!api) return
-    state = await api.request('colab.clearAvailability')
-    showToast(t(lang(), 'toast.cleared'))
-  }
-
-  async function doPatchSettings(patch) {
-    if (!api) return
-    state = await api.request('colab.updateSettings', patch)
-    render(true)
-  }
-
-  async function copyText(text) {
+  async function copyToClipboard(text) {
     try {
       await navigator.clipboard.writeText(text)
     } catch {
@@ -419,826 +116,954 @@ export function mountColabView(root, options = {}) {
       document.execCommand('copy')
       ta.remove()
     }
-    showToast(t(lang(), 'toast.copied', { text }))
   }
 
-  function renderOverview(l, expiry) {
-    const balance = state.balance
-    const sessions = Array.isArray(state.sessions) ? state.sessions : []
-    const ineligible = new Set(state.eligibility?.ineligibleGpus ?? [])
-    const eligible = state.eligibility?.eligibleGpus ?? []
-    const eligibleTpus = state.eligibility?.eligibleTpus ?? []
-    const idleMap = state.idleSinceByEndpoint ?? {}
-    const waitlist = state.waitlist
-    const maxHours = Math.max(100, ...ACCELERATORS.map((a) => (balance ?? 0) / a.rateMin))
+  async function doRefresh() {
+    if (!api || state?.refreshing) return
+    state = { ...state, refreshing: true }
+    render()
+    try {
+      state = await api.request('colab.refresh', { silent: false, locale: orcaLocale })
+      showToast(t(lang(), 'toast.refreshed'))
+    } finally {
+      render()
+    }
+  }
 
-    const sessionsHtml =
-      sessions.length === 0 && state.activeAssignments === 0
-        ? `<div class="cm-empty">
-             <div class="cm-empty-icon">${ICONS.cloud}</div>
-             <div class="cm-empty-title">${esc(t(l, 'sessions.emptyTitle'))}</div>
-             <div class="cm-empty-body">${esc(t(l, 'sessions.emptyBody'))}</div>
-           </div>`
-        : `<div class="cm-stack">
-            ${sessions
-              .map((s) => {
-                const target = s.isOrphan ? s.endpoint : s.name
-                const stopping = busyAction === `stop:${target}`
-                const isBusy = String(s.status ?? '').toUpperCase().startsWith('BUSY')
-                const idleStart = idleMap[s.endpoint]
-                const idleMins =
-                  !isBusy && typeof idleStart === 'number'
-                    ? Math.max(0, Math.floor((Date.now() - idleStart) / 60_000))
-                    : 0
-                const agentPrompt =
-                  l === 'zh-CN'
-                    ? `使用 Colab 会话 ${target} (${s.hardware}) 执行任务`
-                    : `Run this task on Colab session ${target} (${s.hardware})`
-                return `<div class="cm-session-card" data-health="${isBusy ? 'strained' : 'busy'}">
-                  <div class="cm-session-top">
-                    <span class="cm-session-name">${esc(s.isOrphan ? t(l, 'sessions.unnamed') : s.name)}</span>
-                    <button class="cm-btn cm-btn--danger" data-act="stop-one" data-target="${esc(target)}" ${busyAction ? 'disabled' : ''}>
-                      ${esc(stopping ? t(l, 'action.stopping') : t(l, 'action.stop'))}
-                    </button>
-                  </div>
-                  <div class="cm-chips">
-                    <span class="cm-chip ${isBusy ? 'cm-chip--busy' : 'cm-chip--ok'}">${esc(s.status ?? 'ACTIVE')}</span>
-                    <span class="cm-chip">${esc(s.hardware)}</span>
-                    <span class="cm-chip">${esc(s.shape)}</span>
-                    ${!isBusy && idleMins >= 1 ? `<span class="cm-chip cm-chip--busy">${esc(t(l, 'sessions.idleFor', { mins: idleMins }))}</span>` : ''}
-                  </div>
-                  <div class="cm-endpoint">${esc(s.endpoint)}</div>
-                  <div class="cm-action-strip">
-                    <button class="cm-btn cm-btn--accent" data-act="open-nb" data-endpoint="${esc(s.endpoint)}">${ICONS.external} ${esc(t(l, 'action.openNotebook'))}</button>
-                    <button class="cm-btn" data-act="copy" data-copy="colab ssh -s ${esc(target)}">${ICONS.copy} ${esc(t(l, 'action.copySsh'))}</button>
-                    <button class="cm-btn" data-act="copy" data-copy="${esc(agentPrompt)}">${ICONS.copy} ${esc(t(l, 'action.copyAgent'))}</button>
-                  </div>
-                </div>`
-              })
-              .join('')}
-            <div class="cm-btn-row">
-              ${
-                confirmStopAll
-                  ? `<button class="cm-btn cm-btn--ghost" data-act="cancel-stop-all">${esc(t(l, 'action.cancel'))}</button>
-                     <button class="cm-btn cm-btn--danger-solid" data-act="confirm-stop-all" ${busyAction ? 'disabled' : ''}>${esc(t(l, 'action.confirmStopAll'))}</button>`
-                  : `<button class="cm-btn cm-btn--danger" data-act="ask-stop-all" ${busyAction ? 'disabled' : ''}>${esc(t(l, 'action.stopAll'))}</button>`
-              }
+  async function doOpenWeb(target, endpoint) {
+    if (api) {
+      try {
+        const res = await api.request('colab.openWeb', { target, endpoint })
+        if (res?.url) {
+          openExternal(res.url)
+          return
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    openExternal(buildColabNotebookFallbackUrl(endpoint))
+  }
+
+  async function doStopSession(target) {
+    if (!api || busyStopTarget) return
+    busyStopTarget = target
+    render()
+    try {
+      state = await api.request('colab.stopSession', { target })
+      showToast(t(lang(), 'toast.stopped'))
+    } finally {
+      busyStopTarget = null
+      render()
+    }
+  }
+
+  async function doLaunch() {
+    if (!api) return
+    if (state?.launchStatus?.active) {
+      state = await api.request('colab.cancelLaunch')
+      showToast(t(lang(), 'toast.launchCancelled'))
+      return
+    }
+    const chain = normalizeChain(state?.launchChain)
+    const tiers = selectedChip
+      ? [selectedChip]
+      : chain.filter((e) => e.enabled).map((e) => e.id)
+    if (tiers.length === 0) {
+      showToast(t(lang(), 'launch.noEnabled'))
+      return
+    }
+    const mode = selectedChip ? 'single' : 'ladder'
+    state = await api.request('colab.launch', { tiers, mode })
+    showToast(t(lang(), 'toast.launched'))
+  }
+
+  async function commitLaunchChain(nextChain) {
+    const normalized = normalizeChain(nextChain)
+    state = { ...state, launchChain: normalized }
+    render()
+    if (api) {
+      state = await api.request('colab.updateLaunchChain', { chain: normalized })
+      render()
+    }
+  }
+
+  function handleReorderMove(fromIdx, toIdx) {
+    if (fromIdx === null || toIdx === null || fromIdx === toIdx) return
+    const list = normalizeChain(state?.launchChain)
+    if (fromIdx < 0 || fromIdx >= list.length || toIdx < 0 || toIdx >= list.length) return
+    const [moved] = list.splice(fromIdx, 1)
+    list.splice(toIdx, 0, moved)
+    void commitLaunchChain(list)
+  }
+
+  function handleToggleTier(tierId) {
+    const list = normalizeChain(state?.launchChain)
+    const target = list.find((e) => e.id === tierId)
+    if (!target) return
+    if (target.enabled && list.filter((e) => e.enabled).length <= 1) {
+      showToast(t(lang(), 'toast.minOne'))
+      return
+    }
+    target.enabled = !target.enabled
+    void commitLaunchChain(list)
+  }
+
+  async function doPatchSettings(patch) {
+    if (!state) return
+    state = { ...state, settings: { ...state.settings, ...patch } }
+    render()
+    if (api) {
+      state = await api.request('colab.updateSettings', patch)
+      render()
+    }
+  }
+
+  async function doClearHistory() {
+    if (api) {
+      state = await api.request('colab.clearHistory')
+    } else if (state) {
+      state = { ...state, usagePoints: [], dailyUsage: [] }
+    }
+    showToast(t(lang(), 'toast.cleared'))
+  }
+
+  async function doClearAvailability() {
+    if (api) {
+      state = await api.request('colab.clearAvailability')
+    } else if (state) {
+      state = { ...state, availability: [] }
+    }
+    showToast(t(lang(), 'toast.cleared'))
+  }
+
+  function renderLaunchActionRow(l, inSheet = false) {
+    const chain = normalizeChain(state.launchChain)
+    const enabledIds = chain.filter((e) => e.enabled).map((e) => e.id)
+    const launchStatus = state.launchStatus
+    const isLaunching = launchStatus?.active === true
+
+    let ctaMain = ''
+    let ctaSub = ''
+
+    if (isLaunching) {
+      ctaMain = t(l, 'launch.trying', { tier: launchStatus.tryingTier ?? enabledIds[0] ?? 'GPU' })
+      ctaSub = t(l, 'launch.cancelHint')
+    } else if (selectedChip && GPU_CATALOG[selectedChip] && !inSheet) {
+      const spec = GPU_CATALOG[selectedChip]
+      ctaMain = t(l, 'launch.ctaSingle', { tier: spec.label })
+      ctaSub = t(l, 'launch.singleSub', { vram: spec.vram, rate: spec.rate })
+    } else {
+      ctaMain = t(l, 'launch.ctaAuto')
+      ctaSub = enabledIds.join(' → ')
+    }
+
+    const orderAct = inSheet ? 'close-overlay' : 'open-reorder'
+    const orderActiveClass = inSheet ? ' cm-order-btn--active' : ''
+
+    return `<div class="cm-launch-row">
+      <button class="cm-cta-btn" data-act="launch" ${!isLaunching && enabledIds.length === 0 ? 'disabled' : ''}>
+        <span class="cm-cta-main">${ICONS.bolt}<span>${esc(ctaMain)}</span></span>
+        <span class="cm-cta-sub cm-num">${esc(ctaSub)}</span>
+      </button>
+      <button class="cm-order-btn${orderActiveClass}" data-act="${orderAct}" aria-expanded="${activeOverlay === 'reorder'}">
+        ${ICONS.reorder}
+        <span>${esc(t(l, 'launch.orderBtn'))}</span>
+      </button>
+    </div>`
+  }
+
+  function renderHeader(l) {
+    const bal = state.balance
+    const low = bal !== null && bal < (state.settings?.lowBalanceThreshold ?? 50)
+    const balHtml =
+      bal !== null
+        ? `<span class="cm-balance-pill cm-num ${low ? 'cm-balance-pill--low' : ''}">${esc(
+            t(l, 'header.cuUnit', { val: bal.toFixed(2) })
+          )}</span>`
+        : ''
+
+    let noticeHtml = ''
+    if (state.status === 'error') {
+      const msg =
+        state.errorKind === 'missing_cli'
+          ? t(l, 'header.cliMissing')
+          : state.errorKind === 'auth'
+            ? t(l, 'header.authNeeded')
+            : state.error || t(l, 'header.errorFallback')
+      noticeHtml = `<div class="cm-notice" role="status"><span class="cm-notice-dot"></span><span>${esc(msg)}</span></div>`
+    }
+
+    return `<header class="cm-header">
+      <div class="cm-header-left">
+        <h1 class="cm-brand">${esc(t(l, 'app.brand'))}</h1>
+        ${balHtml}
+      </div>
+      <div class="cm-header-actions">
+        <button class="cm-icon-btn ${state.refreshing ? 'cm-icon-btn--spin' : ''}" data-act="refresh" title="${esc(t(l, 'header.refresh'))}" aria-label="${esc(t(l, 'header.refresh'))}" ${state.refreshing ? 'disabled' : ''}>
+          ${ICONS.refresh}
+        </button>
+        <button class="cm-icon-btn" data-act="open-settings" title="${esc(t(l, 'header.settings'))}" aria-label="${esc(t(l, 'header.settings'))}">
+          ${ICONS.settings}
+        </button>
+      </div>
+    </header>${noticeHtml}`
+  }
+
+  function renderEfficiencyCard(l, nowMs) {
+    const series = buildEfficiencySeries({
+      usagePoints: state.usagePoints,
+      dailyUsage: state.dailyUsage,
+      range: effRange,
+      nowMs,
+      lang: l
+    })
+
+    const rangeLabel = formatRangeLabel(l, effRange)
+    const subText =
+      series.totalCu > 0
+        ? series.avgUtilPct !== null
+          ? t(l, 'eff.summary', {
+              range: rangeLabel,
+              cu: series.totalCu.toFixed(1),
+              util: series.avgUtilPct
+            })
+          : t(l, 'eff.summaryNoUtil', {
+              range: rangeLabel,
+              cu: series.totalCu.toFixed(1)
+            })
+        : t(l, 'eff.empty')
+
+    const ranges = [
+      { id: '1D', label: t(l, 'eff.range1D') },
+      { id: '7D', label: t(l, 'eff.range7D') },
+      { id: '30D', label: t(l, 'eff.range30D') },
+      { id: 'ALL', label: t(l, 'eff.rangeALL') }
+    ]
+
+    let barsHtml
+    if (series.activeCount === 0) {
+      barsHtml = `<div class="cm-eff-empty">${esc(t(l, 'eff.empty'))}</div>`
+    } else {
+      const cols = series.buckets.length
+      barsHtml = `<div class="cm-eff-bars" style="grid-template-columns:repeat(${cols},minmax(0,1fr))" data-eff-bars>
+        ${series.buckets
+          .map((b) => {
+            if (!b.active) {
+              // Idle bucket (deltaCu === 0): strictly blank, zero bar drawn
+              return `<div class="cm-cap-slot cm-cap-slot--empty" aria-hidden="true"></div>`
+            }
+            // Outer capsule height proportional to CU consumed; inner fill proportional to utilization %
+            const shellPct = Math.max(24, Math.min(100, Math.round(b.heightRatio * 100)))
+            const waterPct = b.utilPct > 0 ? Math.max(8, Math.min(100, b.utilPct)) : 4
+            const waterCls = b.isHighUtil ? 'cm-cap-water--high' : 'cm-cap-water--low'
+            const sourceText =
+              b.utilSource === 'nvidia-smi'
+                ? t(l, 'eff.sourceNvidia')
+                : b.utilSource === 'kernel-state'
+                  ? t(l, 'eff.sourceKernel')
+                  : ''
+            return `<div class="cm-cap-slot cm-cap-slot--active" data-eff-tip-label="${esc(b.label)}" data-eff-tip-cu="${esc(b.deltaCu.toFixed(1))}" data-eff-tip-util="${b.utilPct}" data-eff-tip-src="${esc(sourceText)}">
+              <div class="cm-cap-shell" style="height:${shellPct}%">
+                <div class="cm-cap-water ${waterCls}" style="height:${waterPct}%"></div>
+              </div>
+            </div>`
+          })
+          .join('')}
+      </div>`
+    }
+
+    return `<section class="cm-card">
+      <div class="cm-card-head">
+        <div>
+          <h2 class="cm-card-title">${esc(t(l, 'eff.title'))}</h2>
+          <div class="cm-card-sub cm-num">${esc(subText)}</div>
+        </div>
+        <div class="cm-seg" role="group" aria-label="${esc(t(l, 'eff.title'))}">
+          ${ranges
+            .map(
+              (r) =>
+                `<button class="cm-seg-btn" data-act="set-range" data-range="${r.id}" aria-pressed="${effRange === r.id}">${esc(r.label)}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+      <div class="cm-eff-stage" data-eff-stage>
+        ${barsHtml}
+        <div class="cm-tooltip cm-num" data-eff-tip hidden></div>
+      </div>
+      <div class="cm-eff-legend">
+        <span class="cm-legend-dots">
+          <span class="cm-legend-item"><span class="cm-dot cm-dot--green"></span>${esc(t(l, 'eff.legendHigh'))}</span>
+          <span class="cm-legend-item"><span class="cm-dot cm-dot--gray"></span>${esc(t(l, 'eff.legendLow'))}</span>
+        </span>
+        <span>${esc(t(l, 'eff.legendFormula'))}</span>
+      </div>
+    </section>`
+  }
+
+  function renderAvailabilityCard(l) {
+    const filters = [
+      { id: 'ALL', label: t(l, 'avail.all') },
+      { id: 'G4', label: 'G4' },
+      { id: 'A100', label: 'A100' },
+      { id: 'L4', label: 'L4' },
+      { id: 'T4', label: 'T4' }
+    ]
+    const buckets = summarizeAvailability24h(state.availability, availFilter)
+
+    return `<section class="cm-card">
+      <div class="cm-card-head cm-card-head--center">
+        <h2 class="cm-card-title">${esc(t(l, 'avail.title'))}</h2>
+        <div class="cm-seg cm-seg--compact" role="group" aria-label="${esc(t(l, 'avail.title'))}">
+          ${filters
+            .map(
+              (f) =>
+                `<button class="cm-seg-btn" data-act="set-avail" data-filter="${f.id}" aria-pressed="${availFilter === f.id}">${esc(f.label)}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+      <div class="cm-avail-stage" data-avail-stage>
+        <div class="cm-avail-bars">
+          ${buckets
+            .map((b) => {
+              const hr = String(b.hour).padStart(2, '0')
+              const tip =
+                b.total === 0
+                  ? t(l, 'avail.tipEmpty', { hour: hr })
+                  : t(l, 'avail.tipStat', {
+                      hour: hr,
+                      ok: b.ok,
+                      total: b.total,
+                      pct: Math.round(b.rate * 100)
+                    })
+              return `<div class="cm-avail-bar" data-tone="${b.tone}" data-avail-tip="${esc(tip)}" aria-label="${esc(tip)}"></div>`
+            })
+            .join('')}
+        </div>
+        <div class="cm-avail-axis cm-num">
+          <span>00</span><span>06</span><span>12</span><span>18</span><span>23</span>
+        </div>
+        <div class="cm-tooltip cm-num" data-avail-tooltip hidden></div>
+      </div>
+    </section>`
+  }
+
+  function renderSessionsCard(l, nowMs) {
+    const sessions = Array.isArray(state.sessions) ? state.sessions : []
+
+    if (sessions.length === 0) {
+      return `<section class="cm-card cm-card--idle">
+        <div class="cm-idle-row cm-num">
+          <span class="cm-dot cm-dot--muted"></span>
+          <span>${esc(t(l, 'session.idleEmpty'))}</span>
+        </div>
+      </section>`
+    }
+
+    return `<section class="cm-card">
+      ${sessions
+        .map((s) => {
+          const target = s.isOrphan ? s.endpoint : s.name
+          const hwTitle = formatHardwareTitle(s)
+          const hasUtil = typeof s.utilPct === 'number' && Number.isFinite(s.utilPct)
+          const utilPillHtml = hasUtil
+            ? `<span class="cm-util-pill cm-num ${s.utilPct < 50 ? 'cm-util-pill--low' : ''}">${esc(
+                t(l, 'session.utilBadge', { pct: Math.round(s.utilPct) })
+              )}</span>`
+            : ''
+
+          const cuText =
+            typeof s.sessionCuSpent === 'number' && s.sessionCuSpent > 0
+              ? `${s.sessionCuSpent.toFixed(2)} CU`
+              : state.usageRate && state.usageRate > 0
+                ? `${state.usageRate.toFixed(2)}/hr`
+                : '0.00 CU'
+
+          const metaParts = []
+          if (
+            typeof s.vramUsedGb === 'number' &&
+            typeof s.vramTotalGb === 'number' &&
+            s.vramTotalGb > 0
+          ) {
+            metaParts.push(
+              t(l, 'session.vram', { used: s.vramUsedGb, total: s.vramTotalGb })
+            )
+          }
+          if (typeof s.startedAt === 'number' && s.startedAt > 0) {
+            metaParts.push(
+              t(l, 'session.uptime', { time: formatDuration(Math.max(0, nowMs - s.startedAt)) })
+            )
+          } else if (metaParts.length === 0) {
+            metaParts.push(s.status || t(l, 'session.running'))
+          }
+
+          const stopping = busyStopTarget === target
+          const sshCmd = `colab ssh -s ${target}`
+
+          return `<div class="cm-session-item">
+            <div class="cm-session-top">
+              <div class="cm-session-left">
+                <span class="cm-live-dot" aria-hidden="true"></span>
+                <span class="cm-session-hw">${esc(hwTitle)}</span>
+                ${utilPillHtml}
+              </div>
+              <span class="cm-session-cu cm-num">${esc(cuText)}</span>
+            </div>
+            <div class="cm-session-meta cm-num">${esc(metaParts.join(' · '))}</div>
+            <div class="cm-session-actions">
+              <button class="cm-act-btn" data-act="copy-ssh" data-cmd="${esc(sshCmd)}">${esc(t(l, 'session.ssh'))}</button>
+              <button class="cm-act-btn" data-act="open-web" data-target="${esc(target)}" data-endpoint="${esc(s.endpoint)}">${esc(t(l, 'session.openWeb'))}</button>
+              <button class="cm-act-btn cm-act-btn--stop" data-act="stop-session" data-target="${esc(target)}" ${busyStopTarget ? 'disabled' : ''}>${esc(stopping ? t(l, 'session.stopping') : t(l, 'session.stop'))}</button>
             </div>
           </div>`
+        })
+        .join('')}
+    </section>`
+  }
 
-    const waitRemainingSec =
-      waitlist?.nextRetryAt ? Math.max(0, Math.ceil((waitlist.nextRetryAt - Date.now()) / 1000)) : 0
-    const waitlistHtml = waitlist
-      ? `<div class="cm-wait-banner">
-          <div>
-            <div class="cm-wait-title">${esc(
-              waitlist.active
-                ? t(l, 'launch.waitActive', { attempt: waitlist.attempt, max: waitlist.maxAttempts })
-                : t(l, 'launch.waitDone', { msg: waitlist.lastMessage ?? '' })
-            )}</div>
-            <div class="cm-wait-sub" data-wait-sub>${esc(
-              waitlist.tryingTier
-                ? t(l, 'launch.waitTrying', { tier: waitlist.tryingTier })
-                : waitlist.active
-                  ? t(l, 'launch.waitNext', { sec: waitRemainingSec, msg: waitlist.lastMessage ?? '' })
-                  : waitlist.tiers.join(' → ')
-            )}</div>
-          </div>
-          ${
-            waitlist.active
-              ? `<button class="cm-btn cm-btn--danger" data-act="cancel-waitlist">${esc(t(l, 'action.cancelWaitlist'))}</button>`
-              : ''
-          }
-        </div>`
-      : ''
+  function renderQuickLaunchCard(l) {
+    const ineligible = new Set((state.eligibility?.ineligibleGpus ?? []).map((g) => g.toUpperCase()))
+    const launchMsg =
+      state.launchStatus && !state.launchStatus.active && state.launchStatus.message
+        ? `<div class="cm-launch-msg">${esc(state.launchStatus.message)}</div>`
+        : ''
 
-    const launcherHtml = `<section class="cm-card">
-      <div class="cm-card-head">
-        <h2 class="cm-card-title">${esc(t(l, 'launch.title'))}</h2>
-        <span class="cm-card-sub">${esc(t(l, 'launch.sub'))}</span>
-      </div>
-      <div class="cm-launch-bar">
-        <select class="cm-select" data-launch-preset style="flex:1 1 180px;max-width:none">
-          <option value="best-gpu" ${selectedPreset === 'best-gpu' ? 'selected' : ''}>${esc(t(l, 'launch.presetBest'))}</option>
-          <option value="big-vram" ${selectedPreset === 'big-vram' ? 'selected' : ''}>${esc(t(l, 'launch.presetBig'))}</option>
-          <option value="value-gpu" ${selectedPreset === 'value-gpu' ? 'selected' : ''}>${esc(t(l, 'launch.presetValue'))}</option>
-          <option value="g4-only" ${selectedPreset === 'g4-only' ? 'selected' : ''}>${esc(t(l, 'launch.presetG4'))}</option>
-          <option value="a100-only" ${selectedPreset === 'a100-only' ? 'selected' : ''}>${esc(t(l, 'launch.presetA100'))}</option>
-        </select>
-      </div>
-      <div class="cm-tier-grid" aria-label="${esc(t(l, 'launch.tiersLabel'))}">
-        ${ALL_TIER_BUTTONS.map((tb) => {
-          const locked = ineligible.has(tb.apiKey)
-          const active = !locked && selectedTiers.includes(tb.id)
-          return `<button class="cm-tier-pill" data-act="toggle-tier" data-tier="${esc(tb.id)}" aria-pressed="${active}" ${locked ? 'disabled' : ''}>${active ? '✓ ' : ''}${esc(tb.label)}</button>`
+    return `<section class="cm-card">
+      <div class="cm-gpu-chips" role="group">
+        ${GPU_ORDER_KEYS.map((id) => {
+          const spec = GPU_CATALOG[id]
+          const locked = ineligible.has(spec.apiKey)
+          const selected = selectedChip === id && !locked
+          return `<button class="cm-gpu-chip" data-act="toggle-chip" data-tier="${id}" aria-pressed="${selected}" ${locked ? 'disabled' : ''}>${esc(spec.label)}</button>`
         }).join('')}
       </div>
-      <div class="cm-launch-bar">
-        <button class="cm-btn cm-btn--primary" data-act="launch-once" ${busyAction || selectedTiers.length === 0 ? 'disabled' : ''}>
-          ${ICONS.rocket} ${esc(busyAction === 'launch' ? t(l, 'action.launching') : t(l, 'action.launchOnce'))}
-        </button>
-        <button class="cm-btn cm-btn--accent" data-act="launch-waitlist" ${busyAction || waitlist?.active || selectedTiers.length === 0 ? 'disabled' : ''}>
-          ${ICONS.refresh} ${esc(t(l, 'action.waitlist'))}
-        </button>
-      </div>
-      ${waitlistHtml}
+      ${renderLaunchActionRow(l, false)}
+      ${launchMsg}
     </section>`
+  }
 
-    const expiryCardHtml = expiry
-      ? `<section class="cm-card">
-          <div class="cm-card-head">
-            <h2 class="cm-card-title">${esc(t(l, 'expiry.title'))}</h2>
-            <span class="cm-card-sub">${esc(
-              expiry.source === 'billing_day'
-                ? t(l, 'expiry.subBilling', {
-                    day: state.settings.billingDay,
-                    monthly: state.settings.planMonthlyCu
-                  })
-                : t(l, 'expiry.subAuto')
-            )}</span>
+  function renderReorderSheet(l) {
+    if (activeOverlay !== 'reorder') return ''
+    const chain = normalizeChain(state.launchChain)
+
+    return `<div class="cm-scrim" data-act="scrim-close">
+      <div class="cm-sheet" role="dialog" aria-modal="true" aria-label="${esc(t(l, 'reorder.title'))}">
+        <div class="cm-sheet-head">
+          <div>
+            <h2 class="cm-sheet-title">${esc(t(l, 'reorder.title'))}</h2>
+            <div class="cm-sheet-sub">${esc(t(l, 'reorder.sub'))}</div>
           </div>
-          ${expiry.batches
-            .map((b) => {
-              const { pct, tone } = buildExpiryRatio(b.daysLeft)
-              return `<div class="cm-exp-row" data-health="${tone}">
-                <div class="cm-exp-top">
-                  <span>${esc(formatShortDate(b.grantedAt))} → <strong>${esc(formatShortDate(b.expiresAt))}</strong></span>
-                  <span class="cm-num"><strong>${b.remainingCu.toFixed(1)} CU</strong> · <span style="color:var(--cm-tone)">${esc(t(l, 'expiry.daysLeft', { days: b.daysLeft }))}</span></span>
+          <button class="cm-done-btn" data-act="close-overlay">${esc(t(l, 'reorder.done'))}</button>
+        </div>
+
+        <div class="cm-reorder-list" data-reorder-list>
+          ${chain
+            .map((entry, idx) => {
+              const spec = GPU_CATALOG[entry.id]
+              const rowCls = [
+                'cm-reorder-row',
+                !entry.enabled ? 'cm-reorder-row--disabled' : '',
+                dragFromIndex === idx ? 'cm-reorder-row--dragging' : '',
+                dragOverIndex === idx && dragFromIndex !== idx ? 'cm-reorder-row--drop-target' : ''
+              ]
+                .filter(Boolean)
+                .join(' ')
+              return `<div class="${rowCls}" data-reorder-idx="${idx}" data-tier="${entry.id}" draggable="true" tabindex="0">
+                <span class="cm-drag-handle" data-drag-handle="${idx}" aria-hidden="true">${ICONS.grip}</span>
+                <span class="cm-rank-badge cm-num">${idx + 1}</span>
+                <div class="cm-reorder-info">
+                  <div class="cm-reorder-name">${esc(spec.label)} · ${esc(spec.vram)}</div>
+                  <div class="cm-reorder-rate cm-num">${esc(spec.rate)}</div>
                 </div>
-                <div class="cm-exp-bar"><div class="cm-exp-fill" style="width:${pct}%"></div></div>
+                <button class="cm-toggle" role="switch" aria-checked="${entry.enabled}" aria-label="${esc(spec.label)}" data-act="toggle-priority" data-tier="${entry.id}"></button>
               </div>`
             })
             .join('')}
-        </section>`
-      : ''
+        </div>
 
-    const eligCardHtml = state.eligibility
-      ? `<section class="cm-card">
-          <div class="cm-card-head">
-            <h2 class="cm-card-title">${esc(t(l, 'elig.title'))}</h2>
-            <span class="cm-card-sub">${esc(t(l, 'elig.sub'))}</span>
-          </div>
-          <div class="cm-chips">
-            ${eligible.map((g) => `<span class="cm-chip cm-chip--ok">✓ ${esc(g)}</span>`).join('')}
-            ${state.eligibility.ineligibleGpus
-              .map((g) => `<span class="cm-chip cm-chip--locked">✕ ${esc(t(l, 'elig.locked', { gpu: g }))}</span>`)
-              .join('')}
-            ${eligibleTpus.map((tpu) => `<span class="cm-chip cm-chip--tpu">TPU ${esc(tpu)}</span>`).join('')}
-          </div>
-        </section>`
-      : ''
-
-    const matrixHtml = `<section class="cm-card">
-      <div class="cm-card-head">
-        <h2 class="cm-card-title">${esc(t(l, 'matrix.title'))}</h2>
-        <span class="cm-card-sub">${esc(t(l, 'matrix.sub'))}</span>
+        <div class="cm-sheet-footer">
+          ${renderLaunchActionRow(l, true)}
+        </div>
       </div>
-      <div class="cm-stack" style="gap:4px">
-        ${ACCELERATORS.map((spec) => {
-          const locked = ineligible.has(spec.apiKey)
-          const expanded = expandedGpu === spec.id
-          const hrsText = locked
-            ? t(l, 'matrix.unavailable')
-            : balance === null
-              ? '--'
-              : formatRateRange(balance, spec)
-          const rateText =
-            Math.abs(spec.rateMax - spec.rateMin) < 0.05
-              ? `${spec.rateMin.toFixed(1)}/h`
-              : `${spec.rateMin.toFixed(1)}–${spec.rateMax.toFixed(1)}/h`
-          const fillScale = locked || balance === null ? 0 : Math.min(1, balance / spec.rateMin / maxHours)
-          return `<div class="cm-gpu-row ${locked ? 'cm-gpu-row--locked' : ''}" data-expanded="${expanded}">
-            <button class="cm-gpu-trigger" data-act="toggle-gpu" data-gpu="${esc(spec.id)}" aria-expanded="${expanded}">
-              <div class="cm-gpu-main">
-                <span class="cm-gpu-name-wrap">
-                  <span class="cm-gpu-name">${esc(spec.label)}</span>
-                  <span class="cm-gpu-vram">${esc(spec.vram)}</span>
-                </span>
-                <span class="cm-gpu-right cm-num">
-                  <span class="cm-gpu-rate">${esc(rateText)}</span>
-                  <span class="cm-gpu-hours">${esc(hrsText)}</span>
-                </span>
+    </div>`
+  }
+
+  function renderSettingsDrawer(l, nowMs) {
+    if (activeOverlay !== 'settings') return ''
+    const s = state.settings
+    const points = Array.isArray(state.usagePoints) ? state.usagePoints : []
+    const avail = Array.isArray(state.availability) ? state.availability : []
+
+    const recentRows = points
+      .slice(-20)
+      .reverse()
+      .map(
+        (p) => `<tr>
+        <td>${esc(formatRelativeTime(l, p.at, nowMs))}</td>
+        <td class="r cm-num">${p.balance.toFixed(2)}</td>
+        <td class="r cm-num">${p.deltaCu > 0 ? `-${p.deltaCu.toFixed(2)}` : '—'}</td>
+        <td class="r cm-num">${typeof p.utilPct === 'number' ? `${p.utilPct}%` : '—'}</td>
+      </tr>`
+      )
+      .join('')
+
+    return `<div class="cm-drawer" role="dialog" aria-modal="true" aria-label="${esc(t(l, 'settings.title'))}">
+      <div class="cm-drawer-inner">
+        <div class="cm-drawer-head">
+          <h2 class="cm-drawer-title">${esc(t(l, 'settings.title'))}</h2>
+          <button class="cm-done-btn" data-act="close-overlay">${esc(t(l, 'settings.done'))}</button>
+        </div>
+
+        <div class="cm-drawer-body">
+          <div>
+            <div class="cm-sec-label">${esc(t(l, 'settings.secMonitor'))}</div>
+            <div class="cm-group">
+              <div class="cm-setting-row">
+                <span class="cm-setting-label">${esc(t(l, 'settings.autoRefresh'))}</span>
+                <button class="cm-toggle" role="switch" aria-checked="${Boolean(s.autoRefresh)}" data-act="toggle-setting" data-key="autoRefresh"></button>
               </div>
-              <div class="cm-gpu-track">
-                <div class="cm-gpu-fill" data-tier="${esc(spec.id)}" style="transform:scaleX(${fillScale.toFixed(3)})"></div>
+              <div class="cm-setting-row">
+                <span class="cm-setting-label">${esc(t(l, 'settings.interval'))}</span>
+                <select class="cm-select cm-num" data-setting-select="refreshIntervalSec">
+                  ${[
+                    [60, t(l, 'settings.minUnit', { n: 1 })],
+                    [180, t(l, 'settings.minUnit', { n: 3 })],
+                    [300, t(l, 'settings.minUnit', { n: 5 })],
+                    [900, t(l, 'settings.minUnit', { n: 15 })],
+                    [1800, t(l, 'settings.minUnit', { n: 30 })],
+                    [3600, t(l, 'settings.hrUnit')]
+                  ]
+                    .map(
+                      ([val, label]) =>
+                        `<option value="${val}" ${Number(s.refreshIntervalSec) === val ? 'selected' : ''}>${esc(label)}</option>`
+                    )
+                    .join('')}
+                </select>
               </div>
-            </button>
-            <div class="cm-gpu-drawer">
-              <div class="cm-gpu-drawer-inner">
-                <div class="cm-gpu-specs">
-                  <div class="cm-spec-grid">
-                    <div><div class="cm-spec-k">${esc(t(l, 'matrix.arch'))}</div><div class="cm-spec-v">${esc(spec.arch)}</div></div>
-                    <div><div class="cm-spec-k">${esc(t(l, 'matrix.bw'))}</div><div class="cm-spec-v">${esc(spec.bw)}</div></div>
-                    <div><div class="cm-spec-k">${esc(t(l, 'matrix.bf16'))}</div><div class="cm-spec-v">${esc(spec.bf16)}</div></div>
-                    <div><div class="cm-spec-k">${esc(t(l, 'matrix.rate'))}</div><div class="cm-spec-v">${esc(rateText)}</div></div>
-                  </div>
-                  <div style="color:var(--cm-muted-fg);margin-bottom:6px">${esc(l === 'zh-CN' ? spec.noteZh : spec.noteEn)}</div>
-                  <div class="cm-cli-bar">
-                    <span>${esc(spec.cli)}</span>
-                    <div style="display:flex;gap:4px">
-                      ${!locked ? `<button class="cm-btn cm-btn--primary" data-act="launch-tier" data-tier="${esc(spec.id)}" ${busyAction ? 'disabled' : ''}>${ICONS.rocket}</button>` : ''}
-                      <button class="cm-btn" data-act="copy" data-copy="${esc(spec.cli)}">${ICONS.copy} ${esc(t(l, 'action.copy'))}</button>
-                    </div>
-                  </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="cm-sec-label">${esc(t(l, 'settings.secAlerts'))}</div>
+            <div class="cm-group">
+              <div class="cm-setting-row">
+                <span class="cm-setting-label">${esc(t(l, 'settings.lowBalance'))}</span>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <input class="cm-input cm-input--num cm-num" type="number" min="0" step="10" value="${Number(s.lowBalanceThreshold ?? 50)}" data-setting-num="lowBalanceThreshold" />
+                  <span style="font-size:12px;color:var(--cm-fg-muted)">CU</span>
                 </div>
               </div>
+              <div class="cm-setting-row">
+                <span class="cm-setting-label">${esc(t(l, 'settings.idleAlert'))}</span>
+                <select class="cm-select cm-num" data-setting-select="idleAlertMinutes">
+                  ${[
+                    [0, t(l, 'settings.off')],
+                    [10, t(l, 'settings.minUnit', { n: 10 })],
+                    [15, t(l, 'settings.minUnit', { n: 15 })],
+                    [30, t(l, 'settings.minUnit', { n: 30 })],
+                    [60, t(l, 'settings.minUnit', { n: 60 })]
+                  ]
+                    .map(
+                      ([val, label]) =>
+                        `<option value="${val}" ${Number(s.idleAlertMinutes) === val ? 'selected' : ''}>${esc(label)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
             </div>
-          </div>`
-        }).join('')}
-      </div>
-    </section>`
+          </div>
 
-    return `<div class="cm-stack">
-      <section class="cm-card">
-        <div class="cm-card-head">
-          <h2 class="cm-card-title">${esc(t(l, 'sessions.title', { count: sessions.length || state.activeAssignments }))}</h2>
+          <div>
+            <div class="cm-sec-label">${esc(t(l, 'settings.secGeneral'))}</div>
+            <div class="cm-group">
+              <div class="cm-setting-row">
+                <span class="cm-setting-label">${esc(t(l, 'settings.language'))}</span>
+                <select class="cm-select" data-setting-str="language">
+                  <option value="auto" ${s.language === 'auto' ? 'selected' : ''}>${esc(t(l, 'settings.langAuto'))}</option>
+                  <option value="zh-CN" ${s.language === 'zh-CN' ? 'selected' : ''}>简体中文</option>
+                  <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
+                </select>
+              </div>
+              <div class="cm-setting-row">
+                <div style="min-width:0">
+                  <div class="cm-setting-label">${esc(t(l, 'settings.cliPath'))}</div>
+                  <div class="cm-setting-caption" title="${esc(state.colabPath ?? '')}">${esc(
+                    state.colabPath
+                      ? t(l, 'settings.cliDetected', { path: state.colabPath })
+                      : t(l, 'settings.cliNotFound')
+                  )}</div>
+                </div>
+                <input class="cm-input" type="text" value="${esc(s.colabBinPath ?? '')}" placeholder="${esc(t(l, 'settings.cliPlaceholder'))}" data-setting-text="colabBinPath" />
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="cm-sec-label">${esc(t(l, 'settings.secData'))}</div>
+            <div class="cm-group">
+              <div class="cm-setting-row">
+                <span class="cm-setting-label">${esc(t(l, 'settings.usageCount'))}</span>
+                <div style="display:flex;align-items:center;gap:10px">
+                  <span class="cm-num" style="color:var(--cm-fg-muted)">${points.length}</span>
+                  <button class="cm-done-btn" style="padding:4px 10px;font-size:11.5px" data-act="toggle-logs">
+                    ${esc(showLogsInSettings ? t(l, 'settings.hideLogs') : t(l, 'settings.viewLogs'))}
+                  </button>
+                </div>
+              </div>
+              <div class="cm-setting-row">
+                <span class="cm-setting-label">${esc(t(l, 'settings.availCount'))}</span>
+                <span class="cm-num" style="color:var(--cm-fg-muted)">${avail.length}</span>
+              </div>
+              ${
+                showLogsInSettings
+                  ? `<div class="cm-log-panel">
+                      ${
+                        points.length === 0
+                          ? `<div style="font-size:12px;color:var(--cm-fg-muted)">${esc(t(l, 'settings.noLogs'))}</div>`
+                          : `<table class="cm-log-table">
+                              <thead><tr>
+                                <th>${l === 'zh-CN' ? '时间' : 'Time'}</th>
+                                <th class="r">${l === 'zh-CN' ? '余额' : 'CU'}</th>
+                                <th class="r">${l === 'zh-CN' ? '消耗' : 'Delta'}</th>
+                                <th class="r">${l === 'zh-CN' ? '利用' : 'Util'}</th>
+                              </tr></thead>
+                              <tbody>${recentRows}</tbody>
+                            </table>`
+                      }
+                    </div>`
+                  : ''
+              }
+              <div class="cm-data-actions">
+                <button class="cm-act-btn cm-act-btn--stop" data-act="clear-history" ${points.length === 0 && (state.dailyUsage?.length ?? 0) === 0 ? 'disabled' : ''}>
+                  ${esc(t(l, 'settings.clearHistory'))}
+                </button>
+                <button class="cm-act-btn cm-act-btn--stop" data-act="clear-avail" ${avail.length === 0 ? 'disabled' : ''}>
+                  ${esc(t(l, 'settings.clearAvail'))}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
-        ${sessionsHtml}
-      </section>
-      ${launcherHtml}
-      ${expiryCardHtml}
-      ${eligCardHtml}
-      ${matrixHtml}
+      </div>
     </div>`
   }
 
-  function renderTrend(l) {
-    const history = Array.isArray(state.history) ? state.history : []
-    const avail = Array.isArray(state.availability) ? state.availability : []
-    const stats = computeHistoryStats(history)
-    const trend = buildTrendChartSvg(history)
-    trendPoints = trend.points
-    const buckets = summarizeHeatmap(avail, heatmapFilter)
-
-    const rows = []
-    for (let i = history.length - 1; i >= Math.max(0, history.length - 30); i--) {
-      const cur = history[i]
-      const prev = i > 0 ? history[i - 1] : null
-      const diff = prev ? cur.balance - prev.balance : 0
-      const deltaStr = !prev || Math.abs(diff) < 0.01 ? '—' : diff > 0 ? `+${diff.toFixed(2)}` : diff.toFixed(2)
-      const deltaColor = diff < -0.01 ? 'var(--cm-busy)' : diff > 0.01 ? 'var(--cm-ok)' : 'var(--cm-muted-fg)'
-      rows.push(`<tr>
-        <td>${esc(formatRelativeTime(l, cur.at))}</td>
-        <td class="cm-num-col">${cur.balance.toFixed(2)}</td>
-        <td class="cm-num-col" style="color:${deltaColor}">${esc(deltaStr)}</td>
-        <td class="cm-num-col">${cur.usageRate.toFixed(2)}</td>
-        <td class="cm-num-col">${cur.activeAssignments}</td>
-      </tr>`)
+  function bindInteractiveTooltips() {
+    const effStage = root.querySelector('[data-eff-stage]')
+    const effTip = root.querySelector('[data-eff-tip]')
+    if (effStage && effTip) {
+      const slots = effStage.querySelectorAll('.cm-cap-slot--active')
+      const l = lang()
+      for (const slot of slots) {
+        slot.addEventListener('mouseenter', () => {
+          const label = slot.getAttribute('data-eff-tip-label') || ''
+          const cu = slot.getAttribute('data-eff-tip-cu') || '0'
+          const util = slot.getAttribute('data-eff-tip-util') || '0'
+          const src = slot.getAttribute('data-eff-tip-src') || ''
+          const rect = slot.getBoundingClientRect()
+          const stageRect = effStage.getBoundingClientRect()
+          const centerX = Math.max(66, Math.min(stageRect.width - 66, rect.left - stageRect.left + rect.width / 2))
+          effTip.style.left = `${centerX}px`
+          effTip.innerHTML = `<div class="cm-tooltip-title">${esc(label)}${src ? ` · ${esc(src)}` : ''}</div><div class="cm-tooltip-sub">${esc(t(l, 'eff.tipBurn', { cu, util }))}</div>`
+          effTip.hidden = false
+        })
+        slot.addEventListener('mouseleave', () => {
+          effTip.hidden = true
+        })
+      }
     }
 
-    return `<div class="cm-stack">
-      <section class="cm-card">
-        <div class="cm-card-head">
-          <h2 class="cm-card-title">${esc(t(l, 'trend.statsTitle'))}</h2>
-          <span class="cm-card-sub">${esc(t(l, 'trend.statsSub'))}</span>
-        </div>
-        <div class="cm-kv-grid cm-num">
-          <div class="cm-kv-item"><div class="cm-spec-k">${esc(t(l, 'trend.samples'))}</div><div class="cm-spec-v">${history.length}</div></div>
-          <div class="cm-kv-item"><div class="cm-spec-k">${esc(t(l, 'trend.spent'))}</div><div class="cm-spec-v" style="color:${stats.totalSpent > 0 ? 'var(--cm-busy)' : 'var(--cm-ok)'}">${stats.totalSpent.toFixed(2)} CU</div></div>
-          <div class="cm-kv-item"><div class="cm-spec-k">${esc(t(l, 'trend.high'))}</div><div class="cm-spec-v">${stats.maxBal === null ? '--' : `${stats.maxBal.toFixed(2)} CU`}</div></div>
-          <div class="cm-kv-item"><div class="cm-spec-k">${esc(t(l, 'trend.peakRate'))}</div><div class="cm-spec-v">${stats.peakRate.toFixed(2)} /hr</div></div>
-        </div>
-      </section>
-
-      <section class="cm-card">
-        <div class="cm-card-head">
-          <h2 class="cm-card-title">${esc(t(l, 'heatmap.title'))}</h2>
-          <div style="display:flex;gap:4px;align-items:center">
-            <select class="cm-select" data-hm-filter style="padding:2px 6px;font-size:10.5px">
-              <option value="ALL" ${heatmapFilter === 'ALL' ? 'selected' : ''}>${esc(t(l, 'heatmap.all'))}</option>
-              <option value="G4" ${heatmapFilter === 'G4' ? 'selected' : ''}>G4</option>
-              <option value="A100-80" ${heatmapFilter === 'A100-80' ? 'selected' : ''}>A100 80G</option>
-              <option value="A100-40" ${heatmapFilter === 'A100-40' ? 'selected' : ''}>A100 40G</option>
-              <option value="L4" ${heatmapFilter === 'L4' ? 'selected' : ''}>L4</option>
-            </select>
-            ${avail.length > 0 ? `<button class="cm-btn cm-btn--ghost" style="padding:2px 6px;font-size:10.5px" data-act="clear-avail">${esc(t(l, 'heatmap.clear'))}</button>` : ''}
-          </div>
-        </div>
-        ${
-          avail.length === 0
-            ? `<div class="cm-empty-body" style="color:var(--cm-muted-fg)">${esc(t(l, 'heatmap.empty'))}</div>`
-            : `<div class="cm-heatmap">
-                ${buckets
-                  .map((b) => {
-                    const rateCls =
-                      b.rate === null ? 'none' : b.rate >= 0.65 ? 'high' : b.rate >= 0.25 ? 'mid' : 'low'
-                    const title =
-                      b.total === 0
-                        ? `${String(b.hour).padStart(2, '0')}:00 — 0`
-                        : `${String(b.hour).padStart(2, '0')}:00 — ${b.ok}/${b.total} (${Math.round(b.rate * 100)}%)`
-                    return `<div class="cm-hm-cell" data-rate="${rateCls}" title="${esc(title)}"></div>`
-                  })
-                  .join('')}
-              </div>
-              <div class="cm-hm-axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>`
-        }
-      </section>
-
-      <section class="cm-card">
-        <div class="cm-card-head">
-          <h2 class="cm-card-title">${esc(t(l, 'trend.chartTitle'))}</h2>
-          ${trend.peakBalance !== undefined ? `<span class="cm-card-sub cm-num">Peak ${trend.peakBalance.toFixed(1)} CU</span>` : ''}
-        </div>
-        ${
-          trend.svg
-            ? `<div class="cm-trend-wrap" data-chart="trend">
-                 ${trend.svg}
-                 <div class="cm-chart-crosshair" hidden></div>
-                 <div class="cm-chart-tip" hidden></div>
-                 <div class="cm-trend-axis cm-num">
-                   <span>${esc(formatRelativeTime(l, history[0].at))}</span>
-                   <span>${trend.minVal.toFixed(1)} – ${trend.maxVal.toFixed(1)} CU</span>
-                 </div>
-               </div>`
-            : `<div class="cm-empty-body" style="padding:12px 0;color:var(--cm-muted-fg)">${esc(t(l, 'trend.chartEmpty'))}</div>`
-        }
-      </section>
-
-      <section class="cm-card">
-        <div class="cm-card-head">
-          <h2 class="cm-card-title">${esc(t(l, 'trend.logTitle'))}</h2>
-          ${history.length > 0 ? `<button class="cm-btn cm-btn--ghost" data-act="clear-history">${esc(t(l, 'action.clearHistory'))}</button>` : ''}
-        </div>
-        ${
-          rows.length === 0
-            ? `<div class="cm-empty-body" style="color:var(--cm-muted-fg)">${esc(t(l, 'trend.logEmpty'))}</div>`
-            : `<table class="cm-table">
-                <thead><tr>
-                  <th>${esc(t(l, 'trend.colTime'))}</th>
-                  <th class="cm-num-col">${esc(t(l, 'trend.colBalance'))}</th>
-                  <th class="cm-num-col">${esc(t(l, 'trend.colDelta'))}</th>
-                  <th class="cm-num-col">${esc(t(l, 'trend.colRate'))}</th>
-                  <th class="cm-num-col">${esc(t(l, 'trend.colActive'))}</th>
-                </tr></thead>
-                <tbody>${rows.join('')}</tbody>
-              </table>`
-        }
-      </section>
-    </div>`
+    const availStage = root.querySelector('[data-avail-stage]')
+    const availTip = root.querySelector('[data-avail-tooltip]')
+    if (availStage && availTip) {
+      const bars = availStage.querySelectorAll('.cm-avail-bar')
+      for (const bar of bars) {
+        bar.addEventListener('mouseenter', () => {
+          const text = bar.getAttribute('data-avail-tip') || ''
+          const rect = bar.getBoundingClientRect()
+          const stageRect = availStage.getBoundingClientRect()
+          const centerX = Math.max(64, Math.min(stageRect.width - 64, rect.left - stageRect.left + rect.width / 2))
+          availTip.style.left = `${centerX}px`
+          availTip.textContent = text
+          availTip.hidden = false
+        })
+        bar.addEventListener('mouseleave', () => {
+          availTip.hidden = true
+        })
+      }
+    }
   }
 
-  function renderSettings(l) {
-    const s = state.settings
-    const billingOpts = [
-      `<option value="0" ${s.billingDay === 0 ? 'selected' : ''}>${esc(t(l, 'settings.billingAuto'))}</option>`,
-      ...Array.from({ length: 28 }, (_, i) => {
-        const d = i + 1
-        return `<option value="${d}" ${s.billingDay === d ? 'selected' : ''}>${esc(t(l, 'settings.billingDayN', { day: d }))}</option>`
+  function bindReorderInteractions() {
+    const listEl = root.querySelector('[data-reorder-list]')
+    if (!listEl) return
+
+    const rows = [...listEl.querySelectorAll('.cm-reorder-row')]
+
+    // HTML5 drag-and-drop
+    for (const row of rows) {
+      const idx = Number(row.getAttribute('data-reorder-idx'))
+      row.addEventListener('dragstart', (ev) => {
+        dragFromIndex = idx
+        dragOverIndex = idx
+        row.classList.add('cm-reorder-row--dragging')
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move'
+          ev.dataTransfer.setData('text/plain', String(idx))
+        }
       })
-    ].join('')
+      row.addEventListener('dragover', (ev) => {
+        ev.preventDefault()
+        if (dragFromIndex === null) return
+        dragOverIndex = idx
+        for (const r of rows) {
+          const rIdx = Number(r.getAttribute('data-reorder-idx'))
+          r.classList.toggle('cm-reorder-row--drop-target', rIdx === dragOverIndex && rIdx !== dragFromIndex)
+        }
+      })
+      row.addEventListener('drop', (ev) => {
+        ev.preventDefault()
+        const from = dragFromIndex
+        const to = idx
+        dragFromIndex = null
+        dragOverIndex = null
+        handleReorderMove(from, to)
+      })
+      row.addEventListener('dragend', () => {
+        dragFromIndex = null
+        dragOverIndex = null
+        render()
+      })
 
-    return `<div class="cm-stack">
-      <section class="cm-card">
-        <div class="cm-card-head">
-          <h2 class="cm-card-title">${esc(t(l, 'settings.title'))}</h2>
-          <span class="cm-card-sub">${esc(t(l, 'settings.sub'))}</span>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.language'))}</span>
-          <select class="cm-select" data-setting="language">
-            <option value="auto" ${s.language === 'auto' ? 'selected' : ''}>Follow Orca</option>
-            <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
-            <option value="zh-CN" ${s.language === 'zh-CN' ? 'selected' : ''}>简体中文</option>
-          </select>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.autoRefresh'))}</span>
-          <input type="checkbox" data-setting="autoRefresh" ${s.autoRefresh ? 'checked' : ''} />
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.interval'))}</span>
-          <select class="cm-select" data-setting="refreshIntervalSec" ${!s.autoRefresh ? 'disabled' : ''}>
-            ${[
-              [60, '1 min / 1 分钟'],
-              [180, '3 min / 3 分钟'],
-              [300, '5 min / 5 分钟'],
-              [900, '15 min / 15 分钟'],
-              [1800, '30 min / 30 分钟'],
-              [3600, '1 hr / 1 小时']
-            ]
-              .map(([v, lbl]) => `<option value="${v}" ${s.refreshIntervalSec === v ? 'selected' : ''}>${lbl}</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.threshold'))}</span>
-          <select class="cm-select" data-setting="lowBalanceThreshold">
-            ${[20, 50, 100, 150]
-              .map((v) => `<option value="${v}" ${Math.round(s.lowBalanceThreshold) === v ? 'selected' : ''}>${v} CU</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.idleAlert'))}</span>
-          <select class="cm-select" data-setting="idleAlertMinutes">
-            ${[
-              [0, 'Off / 关闭'],
-              [10, '10 min / 10 分钟'],
-              [15, '15 min / 15 分钟'],
-              [30, '30 min / 30 分钟'],
-              [60, '60 min / 60 分钟']
-            ]
-              .map(([v, lbl]) => `<option value="${v}" ${(s.idleAlertMinutes ?? 15) === v ? 'selected' : ''}>${lbl}</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.waitInterval'))}</span>
-          <select class="cm-select" data-setting="waitlistIntervalSec">
-            ${[
-              [120, '2 min / 2 分钟'],
-              [180, '3 min / 3 分钟'],
-              [300, '5 min / 5 分钟']
-            ]
-              .map(([v, lbl]) => `<option value="${v}" ${(s.waitlistIntervalSec ?? 180) === v ? 'selected' : ''}>${lbl}</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.autoRelease'))}</span>
-          <select class="cm-select" data-setting="waitlistAutoReleaseMin">
-            ${[
-              [0, 'Off / 关闭'],
-              [10, '10 min / 10 分钟'],
-              [15, '15 min / 15 分钟'],
-              [30, '30 min / 30 分钟']
-            ]
-              .map(([v, lbl]) => `<option value="${v}" ${(s.waitlistAutoReleaseMin ?? 15) === v ? 'selected' : ''}>${lbl}</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.monthly'))}</span>
-          <select class="cm-select" data-setting="planMonthlyCu">
-            ${[
-              [0, 'Off / 关闭'],
-              [100, '100 CU (Pro)'],
-              [200, '200 CU (AI Pro)'],
-              [500, '500 CU (Pro+)'],
-              [1000, '1000 CU']
-            ]
-              .map(([v, lbl]) => `<option value="${v}" ${s.planMonthlyCu === v ? 'selected' : ''}>${lbl}</option>`)
-              .join('')}
-          </select>
-        </div>
-        <div class="cm-setting-row">
-          <span>${esc(t(l, 'settings.billingDay'))}</span>
-          <select class="cm-select" data-setting="billingDay" ${s.planMonthlyCu <= 0 ? 'disabled' : ''}>
-            ${billingOpts}
-          </select>
-        </div>
-      </section>
+      // Keyboard reordering (ArrowUp / ArrowDown)
+      row.addEventListener('keydown', (ev) => {
+        if (ev.key === 'ArrowUp' && idx > 0) {
+          ev.preventDefault()
+          handleReorderMove(idx, idx - 1)
+        } else if (ev.key === 'ArrowDown' && idx < rows.length - 1) {
+          ev.preventDefault()
+          handleReorderMove(idx, idx + 1)
+        }
+      })
+    }
 
-      <section class="cm-card">
-        <div class="cm-card-head">
-          <h2 class="cm-card-title">${esc(t(l, 'settings.cliTitle'))}</h2>
-          <button class="cm-btn" data-act="copy" data-copy="colab stop --all">${ICONS.copy} colab stop --all</button>
-        </div>
-        <pre class="cm-code-block">colab usage            # Check balance & live burn rate
-colab sessions         # List active cloud runtimes
-colab run ./script.py  # One-shot run (auto-stops VM)
-colab stop --all       # Terminate all active sessions
-colab whoami           # Check or refresh OAuth login</pre>
-      </section>
+    // Pointer drag on grip handle for reliable Electron / touch dragging
+    const handles = listEl.querySelectorAll('[data-drag-handle]')
+    for (const handle of handles) {
+      handle.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault()
+        const startIdx = Number(handle.getAttribute('data-drag-handle'))
+        dragFromIndex = startIdx
+        dragOverIndex = startIdx
+        const startRow = rows[startIdx]
+        startRow?.classList.add('cm-reorder-row--dragging')
 
-      <div class="cm-callout" data-health="ok">
-        <div class="cm-callout-icon">${ICONS.alert}</div>
-        <div>
-          <div class="cm-callout-title">${esc(t(l, 'settings.rulesTitle'))}</div>
-          <div class="cm-callout-body">
-            <div>• ${esc(t(l, 'settings.rule1'))}</div>
-            <div>• ${esc(t(l, 'settings.rule2'))}</div>
-            <div>• ${esc(t(l, 'settings.rule3'))}</div>
-          </div>
-        </div>
-      </div>
+        const onMove = (moveEv) => {
+          const y = moveEv.clientY
+          let bestIdx = startIdx
+          for (const r of rows) {
+            const rect = r.getBoundingClientRect()
+            if (y >= rect.top && y <= rect.bottom) {
+              bestIdx = Number(r.getAttribute('data-reorder-idx'))
+              break
+            }
+          }
+          dragOverIndex = bestIdx
+          for (const r of rows) {
+            const rIdx = Number(r.getAttribute('data-reorder-idx'))
+            r.classList.toggle('cm-reorder-row--drop-target', rIdx === dragOverIndex && rIdx !== dragFromIndex)
+          }
+        }
 
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:var(--cm-muted-fg)">
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t(l, 'settings.cliPath'))}: ${esc(state.colabPath ?? t(l, 'settings.cliMissing'))}</span>
-        <button class="cm-btn" data-act="open-web">${ICONS.external} ${esc(t(l, 'action.openWeb'))}</button>
-      </div>
-    </div>`
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove)
+          window.removeEventListener('pointerup', onUp)
+          const from = dragFromIndex
+          const to = dragOverIndex
+          dragFromIndex = null
+          dragOverIndex = null
+          if (from !== null && to !== null && from !== to) {
+            handleReorderMove(from, to)
+          } else {
+            render()
+          }
+        }
+
+        window.addEventListener('pointermove', onMove)
+        window.addEventListener('pointerup', onUp)
+      })
+    }
   }
 
-  function render(instantTabs = false) {
+  function render() {
     const l = lang()
     if (!state) {
-      root.innerHTML = `<div class="cm-empty" style="padding:36px 12px"><div class="cm-empty-title">${esc(t(l, 'app.loading'))}</div></div>`
+      root.innerHTML = `<div style="padding:28px;text-align:center;color:var(--cm-fg-muted)">${esc(t(l, 'app.loading'))}</div>`
       return
     }
+    const nowMs = nowProvider()
 
-    const expiry = estimateExpiration(state)
-    const health = getHealth(state, expiry)
-    const rate = state.usageRate ?? 0
-    const balance = state.balance
-    const rollingCap = state.settings.planMonthlyCu > 0 ? state.settings.planMonthlyCu * 3 : 600
-    const capPct = balance !== null ? Math.min(100, Math.round((balance / rollingCap) * 100)) : 0
-    const spark = buildSparklineSvg(state.history, { threshold: state.settings.lowBalanceThreshold })
-    sparkPoints = spark.points
-
-    const runwayText =
-      balance === null ? '--' : rate > 0 ? `~${formatHours(balance / rate)}` : `L4 ~${formatHours(balance / 2.2)}`
-    const runwaySub =
-      balance === null
-        ? t(l, 'sync.never')
-        : rate > 0
-          ? t(l, 'hero.runwayLive')
-          : t(l, 'hero.runwayIdle', { l4: formatHours(balance / 2.2), t4: formatHours(balance / 1.15) })
-
-    const syncLabel =
-      busyAction === 'refresh' || state.refreshing
-        ? t(l, 'sync.syncing')
-        : state.lastUpdated
-          ? t(l, 'sync.updated', { time: formatRelativeTime(l, state.lastUpdated) })
-          : t(l, 'sync.never')
-
-    const alerts = []
-    if (state.pendingClaim) {
-      const claim = state.pendingClaim
-      const leftMins = Math.max(1, Math.ceil((claim.autoReleaseAt - Date.now()) / 60_000))
-      alerts.push(`<div class="cm-callout" data-health="ok">
-        <div class="cm-callout-icon">${ICONS.rocket}</div>
-        <div style="flex:1 1 auto">
-          <div class="cm-callout-title">${esc(t(l, 'claim.title', { hw: claim.hardware }))}</div>
-          <div class="cm-callout-body">${esc(t(l, 'claim.body', { name: claim.sessionName, mins: leftMins }))}</div>
-          <div class="cm-action-strip">
-            <button class="cm-btn cm-btn--primary" data-act="claim-keep" data-endpoint="${esc(claim.endpoint)}">${esc(t(l, 'action.keepRunning'))}</button>
-            <button class="cm-btn cm-btn--accent" data-act="open-nb" data-endpoint="${esc(claim.endpoint)}">${ICONS.external} ${esc(t(l, 'action.openNotebook'))}</button>
-            <button class="cm-btn cm-btn--danger" data-act="stop-one" data-target="${esc(claim.sessionName)}">${esc(t(l, 'action.stopNow'))}</button>
-          </div>
-        </div>
-      </div>`)
-    }
-    if (state.status === 'error') {
-      alerts.push(`<div class="cm-callout" data-health="critical">
-        <div class="cm-callout-icon">${ICONS.alert}</div>
-        <div>
-          <div class="cm-callout-title">${esc(t(l, 'alert.errorTitle'))}</div>
-          <div class="cm-callout-body">${esc(state.error ?? '')}${state.errorKind === 'auth' ? `<br/>${esc(t(l, 'alert.authHint'))}` : ''}</div>
-        </div>
-      </div>`)
-    } else {
-      if (rate > 0) {
-        alerts.push(`<div class="cm-callout" data-health="${rate >= 5 ? 'strained' : 'busy'}">
-          <div class="cm-callout-icon">${ICONS.zap}</div>
-          <div>
-            <div class="cm-callout-title">${esc(t(l, 'alert.burningTitle'))}</div>
-            <div class="cm-callout-body">${esc(t(l, 'alert.burningBody', { count: state.activeAssignments, rate: rate.toFixed(2) }))}</div>
-          </div>
-        </div>`)
-      }
-      if (balance !== null && balance < state.settings.lowBalanceThreshold) {
-        alerts.push(`<div class="cm-callout" data-health="critical">
-          <div class="cm-callout-icon">${ICONS.alert}</div>
-          <div>
-            <div class="cm-callout-title">${esc(t(l, 'alert.lowTitle'))}</div>
-            <div class="cm-callout-body">${esc(t(l, 'alert.lowBody', { balance: balance.toFixed(2), threshold: state.settings.lowBalanceThreshold }))}</div>
-          </div>
-        </div>`)
-      }
-      if (expiry && expiry.soonestDaysLeft <= 14) {
-        alerts.push(`<div class="cm-callout" data-health="strained">
-          <div class="cm-callout-icon">${ICONS.alert}</div>
-          <div>
-            <div class="cm-callout-title">${esc(t(l, 'alert.expiringTitle'))}</div>
-            <div class="cm-callout-body">${esc(t(l, 'alert.expiringBody', { cu: expiry.soonestCu.toFixed(1), date: formatShortDate(expiry.soonestExpiresAt), days: expiry.soonestDaysLeft }))}</div>
-          </div>
-        </div>`)
-      }
-    }
-
-    const tabBody =
-      activeTab === 'trend'
-        ? renderTrend(l)
-        : activeTab === 'settings'
-          ? renderSettings(l)
-          : renderOverview(l, expiry)
-
-    const prevScroll = root.scrollTop
     root.innerHTML = `
-      <header class="cm-header" data-health="${health}">
-        <div class="cm-title-wrap">
-          <h1 class="cm-title">${esc(t(l, 'app.title'))}</h1>
-          <span class="cm-status-pill ${rate > 0 ? 'cm-status-pill--pulse' : ''}">
-            <span class="cm-dot"></span>
-            <span class="cm-pips" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
-            <span>${esc(t(l, `status.${health}`))}</span>
-          </span>
-        </div>
-        <div class="cm-header-actions">
-          <span class="cm-sync-text" data-sync-label>${esc(syncLabel)}</span>
-          <button class="cm-icon-btn ${busyAction === 'refresh' || state.refreshing ? 'cm-icon-btn--spin' : ''}" data-act="refresh" title="${esc(t(l, 'action.refresh'))}" ${busyAction ? 'disabled' : ''}>${ICONS.refresh}</button>
-          <button class="cm-icon-btn" data-act="open-web" title="${esc(t(l, 'action.openWeb'))}">${ICONS.external}</button>
-        </div>
-      </header>
-
-      ${alerts.join('')}
-
-      <section class="cm-hero" data-health="${health}">
-        <div class="cm-hero-top">
-          <div>
-            <div class="cm-hero-label">${esc(t(l, 'hero.balance'))}</div>
-            <div class="cm-hero-balance">
-              <span class="cm-hero-val cm-num" ${balance !== null ? `data-count-key="balance" data-count-to="${balance.toFixed(2)}" data-decimals="2"` : ''}>${balance === null ? '--' : balance.toFixed(2)}</span>
-              <span class="cm-hero-unit">CU</span>
-            </div>
-          </div>
-          <div class="cm-rate-chip cm-num">
-            ${rate > 0 ? ICONS.zap : ''}
-            <span>${esc(rate > 0 ? t(l, 'hero.rateBurning', { rate: rate.toFixed(2) }) : t(l, 'hero.rateIdle'))}</span>
-          </div>
-        </div>
-
-        <div class="cm-hero-spark-wrap" data-chart="spark">
-          ${spark.svg}
-          <div class="cm-chart-crosshair" hidden></div>
-          <div class="cm-chart-tip" hidden></div>
-        </div>
-
-        <div class="cm-cap-bar"><div class="cm-cap-fill" style="width:${capPct}%"></div></div>
-
-        <div class="cm-hero-foot">
-          <div>
-            <div class="cm-mini-stat-label">${esc(t(l, 'hero.runway'))}</div>
-            <div class="cm-mini-stat-val cm-num" title="${esc(runwaySub)}">${esc(runwayText)}</div>
-          </div>
-          <div>
-            <div class="cm-mini-stat-label">${esc(t(l, 'hero.active'))}</div>
-            <div class="cm-mini-stat-val cm-num" data-count-key="active" data-count-to="${state.activeAssignments}" data-decimals="0">${state.activeAssignments}</div>
-          </div>
-          <div>
-            <div class="cm-mini-stat-label">${esc(expiry ? t(l, 'expiry.expires') : t(l, 'hero.capProgress', { pct: capPct, cap: rollingCap }))}</div>
-            <div class="cm-mini-stat-val cm-num">${esc(expiry ? t(l, 'hero.soonestExpiry', { days: expiry.soonestDaysLeft }) : `${capPct}%`)}</div>
-          </div>
-        </div>
-      </section>
-
-      <nav class="cm-tabs" role="tablist" aria-label="Colab Monitor tabs">
-        <div class="cm-tab-thumb"></div>
-        <button class="cm-tab-btn" role="tab" data-tab="overview" aria-selected="${activeTab === 'overview'}">${esc(t(l, 'tab.overview'))}</button>
-        <button class="cm-tab-btn" role="tab" data-tab="trend" aria-selected="${activeTab === 'trend'}">${esc(t(l, 'tab.trend'))}</button>
-        <button class="cm-tab-btn" role="tab" data-tab="settings" aria-selected="${activeTab === 'settings'}">${esc(t(l, 'tab.settings'))}</button>
-      </nav>
-
-      ${tabBody}
-      ${toastText ? `<div class="cm-toast">${esc(toastText)}</div>` : ''}
+      ${renderHeader(l)}
+      <div class="cm-body">
+        ${renderEfficiencyCard(l, nowMs)}
+        ${renderAvailabilityCard(l)}
+        ${renderSessionsCard(l, nowMs)}
+        ${renderQuickLaunchCard(l)}
+      </div>
+      ${renderReorderSheet(l)}
+      ${renderSettingsDrawer(l, nowMs)}
+      ${toastText ? `<div class="cm-toast" role="status">${esc(toastText)}</div>` : ''}
     `
-    root.scrollTop = prevScroll
 
-    const tabBar = root.querySelector('.cm-tabs')
-    const activeBtn = root.querySelector(`.cm-tab-btn[data-tab="${activeTab}"]`)
-    updateTabIndicator(tabBar, activeBtn, instantTabs)
-    animateNumbers(root, prefersReduced())
+    bindInteractiveTooltips()
+    if (activeOverlay === 'reorder') {
+      bindReorderInteractions()
+    }
   }
 
-  function handleChartMove(e) {
-    const wrap = e.target.closest?.('[data-chart]')
-    if (!wrap) return
-    const pts = wrap.getAttribute('data-chart') === 'trend' ? trendPoints : sparkPoints
-    if (!pts || pts.length === 0) return
-    const rect = wrap.getBoundingClientRect()
-    const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1)))
-    const idx = Math.min(pts.length - 1, Math.round(relX * (pts.length - 1)))
-    const pt = pts[idx]
-    const cross = wrap.querySelector('.cm-chart-crosshair')
-    const tip = wrap.querySelector('.cm-chart-tip')
-    if (!cross || !tip) return
-    const pctX = (relX * 100).toFixed(1)
-    cross.style.left = `${pctX}%`
-    cross.hidden = false
-    tip.style.left = `${Math.max(14, Math.min(86, Number(pctX)))}%`
-    tip.textContent = `${pt.balance.toFixed(2)} CU · ${formatRelativeTime(lang(), pt.at)}`
-    tip.hidden = false
-  }
+  root.addEventListener('click', (ev) => {
+    const target = ev.target.closest('[data-act]')
+    if (!target) return
+    const act = target.getAttribute('data-act')
 
-  function handleChartLeave(e) {
-    const wrap = e.target.closest?.('[data-chart]')
-    if (!wrap) return
-    const cross = wrap.querySelector('.cm-chart-crosshair')
-    const tip = wrap.querySelector('.cm-chart-tip')
-    if (cross) cross.hidden = true
-    if (tip) tip.hidden = true
-  }
-
-  root.addEventListener('click', (e) => {
-    const tabBtn = e.target.closest?.('[data-tab]')
-    if (tabBtn) {
-      const next = tabBtn.getAttribute('data-tab')
-      if (next && next !== activeTab) {
-        activeTab = next
-        render(false)
+    if (act === 'scrim-close') {
+      if (ev.target === target) {
+        activeOverlay = null
+        render()
       }
       return
     }
-    const actEl = e.target.closest?.('[data-act]')
-    if (!actEl) return
-    const act = actEl.getAttribute('data-act')
-    if (act === 'refresh') void doRefresh()
-    else if (act === 'open-web') void openExternal('https://colab.research.google.com/')
-    else if (act === 'open-nb') {
-      const ep = actEl.getAttribute('data-endpoint') ?? ''
-      if (ep) {
-        void openExternal(buildNotebookUrl(ep))
-        if (state?.pendingClaim?.endpoint === ep) void doClaimSession(ep)
-      }
-    } else if (act === 'claim-keep') void doClaimSession(actEl.getAttribute('data-endpoint') ?? '')
-    else if (act === 'stop-one') void doStopOne(actEl.getAttribute('data-target') ?? '')
-    else if (act === 'ask-stop-all') {
-      confirmStopAll = true
-      render(true)
-    } else if (act === 'cancel-stop-all') {
-      confirmStopAll = false
-      render(true)
-    } else if (act === 'confirm-stop-all') void doStopAll()
-    else if (act === 'clear-history') void doClearHistory()
-    else if (act === 'clear-avail') void doClearAvailability()
-    else if (act === 'copy') void copyText(actEl.getAttribute('data-copy') ?? '')
-    else if (act === 'toggle-gpu') {
-      const id = actEl.getAttribute('data-gpu')
-      expandedGpu = expandedGpu === id ? null : id
-      render(true)
-    } else if (act === 'toggle-tier') {
-      const id = actEl.getAttribute('data-tier')
-      if (!id) return
-      if (selectedTiers.includes(id)) {
-        if (selectedTiers.length > 1) selectedTiers = selectedTiers.filter((x) => x !== id)
-      } else {
-        selectedTiers = [...selectedTiers, id]
-      }
-      render(true)
-    } else if (act === 'launch-once') void doLaunch('once')
-    else if (act === 'launch-waitlist') void doLaunch('waitlist')
-    else if (act === 'launch-tier') {
-      const id = actEl.getAttribute('data-tier')
-      if (id) void doLaunch('once', [id])
-    } else if (act === 'cancel-waitlist') void doCancelWaitlist()
-  })
 
-  root.addEventListener('change', (e) => {
-    const presetEl = e.target.closest?.('[data-launch-preset]')
-    if (presetEl) {
-      const p = presetEl.value
-      selectedPreset = p
-      selectedTiers = [...(LAUNCH_PRESETS[p] ?? LAUNCH_PRESETS['best-gpu'])]
-      render(true)
-      return
-    }
-    const hmEl = e.target.closest?.('[data-hm-filter]')
-    if (hmEl) {
-      heatmapFilter = hmEl.value
-      render(true)
-      return
-    }
-    const el = e.target.closest?.('[data-setting]')
-    if (!el) return
-    const key = el.getAttribute('data-setting')
-    if (!key) return
-    if (el.type === 'checkbox') {
-      void doPatchSettings({ [key]: Boolean(el.checked) })
-    } else if (key === 'language') {
-      void doPatchSettings({ language: el.value })
-    } else {
-      void doPatchSettings({ [key]: Number(el.value) })
-    }
-  })
-
-  root.addEventListener('pointermove', handleChartMove)
-  root.addEventListener('pointerleave', handleChartLeave, true)
-
-  const tickTimer = isPreview
-    ? 0
-    : setInterval(() => {
-        const lbl = root.querySelector('[data-sync-label]')
-        if (lbl && state?.lastUpdated && !state.refreshing && busyAction !== 'refresh') {
-          lbl.textContent = t(lang(), 'sync.updated', { time: formatRelativeTime(lang(), state.lastUpdated) })
+    switch (act) {
+      case 'refresh':
+        void doRefresh()
+        break
+      case 'open-settings':
+        activeOverlay = 'settings'
+        render()
+        break
+      case 'open-reorder':
+        activeOverlay = 'reorder'
+        render()
+        break
+      case 'close-overlay':
+        activeOverlay = null
+        render()
+        break
+      case 'set-range': {
+        const nextRange = target.getAttribute('data-range')
+        if (nextRange && nextRange !== effRange) {
+          effRange = nextRange
+          render()
         }
-        const waitSub = root.querySelector('[data-wait-sub]')
-        if (waitSub && state?.waitlist?.active && state.waitlist.nextRetryAt && !state.waitlist.tryingTier) {
-          const sec = Math.max(0, Math.ceil((state.waitlist.nextRetryAt - Date.now()) / 1000))
-          waitSub.textContent = t(lang(), 'launch.waitNext', {
-            sec,
-            msg: state.waitlist.lastMessage ?? ''
+        break
+      }
+      case 'set-avail': {
+        const nextFilter = target.getAttribute('data-filter')
+        if (nextFilter && nextFilter !== availFilter) {
+          availFilter = nextFilter
+          render()
+        }
+        break
+      }
+      case 'copy-ssh': {
+        const cmd = target.getAttribute('data-cmd')
+        if (cmd) {
+          void copyToClipboard(cmd).then(() => {
+            showToast(t(lang(), 'toast.sshCopied', { cmd }))
           })
         }
-      }, 5000)
+        break
+      }
+      case 'open-web': {
+        const sessTarget = target.getAttribute('data-target') || ''
+        const endpoint = target.getAttribute('data-endpoint') || ''
+        void doOpenWeb(sessTarget, endpoint)
+        break
+      }
+      case 'stop-session': {
+        const sessTarget = target.getAttribute('data-target')
+        if (sessTarget) void doStopSession(sessTarget)
+        break
+      }
+      case 'toggle-chip': {
+        const tier = target.getAttribute('data-tier')
+        selectedChip = selectedChip === tier ? null : tier
+        render()
+        break
+      }
+      case 'launch':
+        void doLaunch()
+        break
+      case 'toggle-priority': {
+        const tier = target.getAttribute('data-tier')
+        if (tier) handleToggleTier(tier)
+        break
+      }
+      case 'toggle-setting': {
+        const key = target.getAttribute('data-key')
+        if (key && state?.settings) {
+          void doPatchSettings({ [key]: !state.settings[key] })
+        }
+        break
+      }
+      case 'toggle-logs':
+        showLogsInSettings = !showLogsInSettings
+        render()
+        break
+      case 'clear-history':
+        void doClearHistory()
+        break
+      case 'clear-avail':
+        void doClearAvailability()
+        break
+    }
+  })
 
-  render(true)
-  if (typeof options.initialScroll === 'number' && options.initialScroll > 0) {
-    root.scrollTop = options.initialScroll
-  }
+  root.addEventListener('change', (ev) => {
+    const el = ev.target
+    if (!(el instanceof HTMLElement)) return
+
+    const numSel = el.getAttribute('data-setting-select')
+    if (numSel) {
+      const val = Number.parseInt(el.value, 10)
+      if (Number.isFinite(val)) void doPatchSettings({ [numSel]: val })
+      return
+    }
+    const strSel = el.getAttribute('data-setting-str')
+    if (strSel) {
+      void doPatchSettings({ [strSel]: el.value })
+      return
+    }
+    const numInput = el.getAttribute('data-setting-num')
+    if (numInput) {
+      const val = Number.parseFloat(el.value)
+      if (Number.isFinite(val) && val >= 0) void doPatchSettings({ [numInput]: val })
+      return
+    }
+    const textInput = el.getAttribute('data-setting-text')
+    if (textInput) {
+      void doPatchSettings({ [textInput]: el.value.trim() })
+    }
+  })
+
+  render()
 
   return {
-    setState(nextState) {
-      state = nextState
-      render(true)
+    setState(next) {
+      state = next
+      render()
     },
     setLocale(nextLocale) {
-      orcaLocale = nextLocale
-      render(true)
+      orcaLocale = nextLocale || 'en'
+      render()
     },
-    destroy() {
-      if (tickTimer) clearInterval(tickTimer)
-      if (toastTimer) clearTimeout(toastTimer)
+    setOverlay(nextOverlay) {
+      activeOverlay = nextOverlay
+      render()
     }
   }
 }

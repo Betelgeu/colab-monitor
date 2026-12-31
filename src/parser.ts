@@ -1,4 +1,12 @@
-import type { ColabEligibility, ColabSample, ColabSession, ColabSnapshot, HealthLevel } from './protocol'
+import type {
+  ColabEligibility,
+  ColabSession,
+  ColabSnapshot,
+  DailyUsageRollup,
+  HealthLevel,
+  UsagePoint,
+  UtilSource
+} from './protocol'
 
 export interface ParsedUsage {
   balance: number
@@ -6,146 +14,21 @@ export interface ParsedUsage {
   activeAssignments: number
 }
 
-export interface AcceleratorSpec {
-  id: string
-  apiKey: string
-  label: string
-  arch: string
-  vram: string
-  bandwidth: string
-  bf16Tflops: string
-  cliFlag: string
-  rateMin: number
-  rateMax: number
-  noteEn: string
-  noteZh: string
-}
-
-export interface ExpirationBatch {
-  grantedAt: number
-  expiresAt: number
-  remainingCu: number
-  daysLeft: number
-}
-
-export interface ExpirationEstimate {
-  source: 'billing_day' | 'observed'
-  rollingCapCu: number
-  soonestExpiresAt: number
-  soonestDaysLeft: number
-  soonestCu: number
-  batches: ExpirationBatch[]
+export interface ParsedGpuTelemetry {
+  utilPct: number
+  vramUsedGb: number
+  vramTotalGb: number
 }
 
 export const DAY_MS = 24 * 60 * 60 * 1000
-export const EXPIRATION_DAYS = 90
-
-export const ACCELERATOR_SPECS: readonly AcceleratorSpec[] = [
-  {
-    id: 'H100',
-    apiKey: 'H100',
-    label: 'H100',
-    arch: 'Hopper',
-    vram: '80 GB HBM3',
-    bandwidth: '3.35 TB/s',
-    bf16Tflops: '989 TFLOPS',
-    cliFlag: '--gpu H100',
-    rateMin: 18.0,
-    rateMax: 18.0,
-    noteEn: 'Fastest training & benchmarks (usually Pro+)',
-    noteZh: '极速重算力（多限 Pro+）'
-  },
-  {
-    id: 'G4',
-    apiKey: 'G4',
-    label: 'G4 (RTX PRO 6000)',
-    arch: 'Blackwell',
-    vram: '96 GB GDDR7',
-    bandwidth: '1.60 TB/s',
-    bf16Tflops: '500 TFLOPS',
-    cliFlag: '--gpu G4',
-    rateMin: 8.9,
-    rateMax: 9.0,
-    noteEn: 'Largest VRAM (96 GB) + native FP4/FP8',
-    noteZh: '显存最大（96 GB）+ 原生 FP4/FP8'
-  },
-  {
-    id: 'A100-80',
-    apiKey: 'A100',
-    label: 'A100 (80GB)',
-    arch: 'Ampere',
-    vram: '80 GB HBM2e',
-    bandwidth: '2.04 TB/s',
-    bf16Tflops: '312 TFLOPS',
-    cliFlag: '--gpu A100 --high-mem',
-    rateMin: 6.8,
-    rateMax: 12.8,
-    noteEn: 'LLM fine-tuning & high-memory training',
-    noteZh: '大模型微调经典主力'
-  },
-  {
-    id: 'A100-40',
-    apiKey: 'A100',
-    label: 'A100 (40GB)',
-    arch: 'Ampere',
-    vram: '40 GB HBM2e',
-    bandwidth: '1.56 TB/s',
-    bf16Tflops: '312 TFLOPS',
-    cliFlag: '--gpu A100',
-    rateMin: 5.3,
-    rateMax: 6.8,
-    noteEn: 'Medium-scale training & evaluations',
-    noteZh: '中型训练与评测'
-  },
-  {
-    id: 'L4',
-    apiKey: 'L4',
-    label: 'L4',
-    arch: 'Ada Lovelace',
-    vram: '24 GB GDDR6',
-    bandwidth: '300 GB/s',
-    bf16Tflops: '121 TFLOPS',
-    cliFlag: '--gpu L4',
-    rateMin: 1.5,
-    rateMax: 3.0,
-    noteEn: 'Best value workhorse for video, ASR & LoRA',
-    noteZh: '性价比主力（音视频 / ASR / LoRA）'
-  },
-  {
-    id: 'T4',
-    apiKey: 'T4',
-    label: 'T4',
-    arch: 'Turing',
-    vram: '16 GB GDDR6',
-    bandwidth: '320 GB/s',
-    bf16Tflops: '65 TFLOPS (FP16)',
-    cliFlag: '--gpu T4',
-    rateMin: 1.0,
-    rateMax: 1.3,
-    noteEn: 'Lowest burn rate for lightweight inference',
-    noteZh: '最省额度，适合轻量推理'
-  },
-  {
-    id: 'TPU-V6E1',
-    apiKey: 'V6E1',
-    label: 'TPU v6e-1',
-    arch: 'Trillium',
-    vram: '32 GB HBM3',
-    bandwidth: '1.64 TB/s',
-    bf16Tflops: '918 TFLOPS',
-    cliFlag: '--tpu V6E1',
-    rateMin: 2.0,
-    rateMax: 3.5,
-    noteEn: 'Near-H100 BF16 speed for JAX / XLA',
-    noteZh: 'JAX/XLA 算力直逼 H100'
-  }
-]
+export const MAX_DAILY_ROLLUP_DAYS = 365
+export const MAX_DETAIL_DAYS = 7
 
 const BALANCE_RE = /Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute units/i
 const RATE_RE = /Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*\/hr/i
 const ACTIVE_RE = /Active assignments:\s*([0-9]+)/i
 const SESSION_LINE_RE = /^\[([^\]]+)\]\s+(\S+)\s+\|\s+(.+)$/
-const LOG_TS_RE = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/
+const URL_RE = /https:\/\/[^\s"'<>]+/i
 
 export function parseUsageOutput(stdout: string): ParsedUsage | null {
   const balanceMatch = stdout.match(BALANCE_RE)
@@ -182,7 +65,13 @@ export function parseSessionLines(stdout: string): ColabSession[] {
       shape: kv.get('shape') ?? 'Standard',
       variant: kv.get('variant') ?? 'DEFAULT',
       status: kv.get('status') ?? null,
-      isOrphan: name.trim() === '?'
+      isOrphan: name.trim() === '?',
+      utilPct: null,
+      utilSource: null,
+      vramUsedGb: null,
+      vramTotalGb: null,
+      startedAt: null,
+      sessionCuSpent: null
     })
   }
   return sessions
@@ -217,29 +106,76 @@ export function mergeSessions(
 }
 
 /**
- * Extracts accelerator eligibility and earliest observed positive-balance timestamp
- * from google-colab-cli's local debug log (`~/.config/colab-cli/colab.log`).
+ * Parses `nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits`.
+ * Averages utilization and sums VRAM across multiple GPUs if present.
+ */
+export function parseNvidiaSmiOutput(stdout: string): ParsedGpuTelemetry | null {
+  const rows: Array<{ util: number; usedMiB: number; totalMiB: number }> = []
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const parts = line.split(',').map((s) => s.trim())
+    if (parts.length < 3) continue
+    const util = Number.parseFloat(parts[0])
+    const usedMiB = Number.parseFloat(parts[1])
+    const totalMiB = Number.parseFloat(parts[2])
+    if (
+      !Number.isFinite(util) ||
+      !Number.isFinite(usedMiB) ||
+      !Number.isFinite(totalMiB) ||
+      util < 0 ||
+      util > 100 ||
+      usedMiB < 0 ||
+      totalMiB <= 0
+    ) {
+      continue
+    }
+    rows.push({ util, usedMiB, totalMiB })
+  }
+  if (rows.length === 0) return null
+
+  const avgUtil = rows.reduce((sum, r) => sum + r.util, 0) / rows.length
+  const totalUsedMiB = rows.reduce((sum, r) => sum + r.usedMiB, 0)
+  const totalCapMiB = rows.reduce((sum, r) => sum + r.totalMiB, 0)
+  return {
+    utilPct: Math.max(0, Math.min(100, Math.round(avgUtil))),
+    vramUsedGb: Math.round(totalUsedMiB / 1024),
+    vramTotalGb: Math.max(1, Math.round(totalCapMiB / 1024))
+  }
+}
+
+/**
+ * Fallback utilization estimate from `colab status` kernel state when nvidia-smi via SSH is unavailable.
+ */
+export function deriveKernelUtil(status: string | null | undefined): number | null {
+  const upper = String(status ?? '').trim().toUpperCase()
+  if (upper.startsWith('BUSY')) return 100
+  if (upper.startsWith('IDLE')) return 0
+  return null
+}
+
+/**
+ * Extracts a Colab notebook URL from `colab url -s <name>` stdout.
+ */
+export function parseColabUrlOutput(stdout: string): string | null {
+  const match = stdout.match(URL_RE)
+  if (!match) return null
+  return match[0].replace(/[.,;)]+$/, '')
+}
+
+/**
+ * Extracts accelerator eligibility from google-colab-cli's local debug log (`~/.config/colab-cli/colab.log`).
  */
 export function parseColabLogMetadata(logText: string): {
   eligibility: ColabEligibility | null
-  earliestObservedAt: number | null
 } {
   let eligibility: ColabEligibility | null = null
-  let earliestObservedAt: number | null = null
-  let lastTs: number | null = null
 
   for (const rawLine of logText.split(/\r?\n/)) {
-    const tsMatch = rawLine.match(LOG_TS_RE)
-    if (tsMatch) {
-      const parsed = Date.parse(`${tsMatch[1]}T${tsMatch[2]}`)
-      if (Number.isFinite(parsed)) lastTs = parsed
-    }
-
     const trimmed = rawLine.trim()
     if (!trimmed.startsWith('{') || !trimmed.includes('eligibleGpus')) continue
     try {
       const obj = JSON.parse(trimmed) as {
-        currentBalance?: unknown
         eligibleGpus?: unknown
         ineligibleGpus?: unknown
         eligibleTpus?: unknown
@@ -254,131 +190,15 @@ export function parseColabLogMetadata(logText: string): {
         ? obj.eligibleTpus.filter((v): v is string => typeof v === 'string')
         : []
       eligibility = { eligibleGpus, ineligibleGpus, eligibleTpus }
-
-      if (
-        typeof obj.currentBalance === 'number' &&
-        obj.currentBalance > 0 &&
-        lastTs !== null &&
-        (earliestObservedAt === null || lastTs < earliestObservedAt)
-      ) {
-        earliestObservedAt = lastTs
-      }
     } catch {
       // Ignore malformed JSON log lines
     }
   }
 
-  return { eligibility, earliestObservedAt }
+  return { eligibility }
 }
 
-function getRecentGrantDates(nowMs: number, billingDay: number): number[] {
-  const clampedDay = Math.max(1, Math.min(28, Math.floor(billingDay)))
-  const now = new Date(nowMs)
-  const year = now.getFullYear()
-  const month = now.getMonth()
-  const dates: number[] = []
-  for (let offset = 0; offset <= 3; offset++) {
-    const dt = new Date(year, month - offset, clampedDay, 0, 0, 0, 0)
-    const ts = dt.getTime()
-    if (ts <= nowMs && ts + EXPIRATION_DAYS * DAY_MS > nowMs) {
-      dates.push(ts)
-    }
-  }
-  return dates // newest first
-}
-
-/**
- * Estimates 90-day FIFO expiration batches from current balance.
- * Because Google Colab's API does not expose per-batch grant timestamps, we allocate
- * remaining balance newest-first so the oldest remaining batch is the soonest to expire.
- */
-export function estimateExpiration(params: {
-  balance: number | null
-  monthlyCu: number
-  billingDay: number
-  earliestObservedAt: number | null
-  nowMs?: number
-}): ExpirationEstimate | null {
-  const { balance, monthlyCu, billingDay, earliestObservedAt } = params
-  const nowMs = params.nowMs ?? Date.now()
-  if (balance === null || balance <= 0 || monthlyCu <= 0) return null
-
-  const rollingCapCu = monthlyCu * 3
-  const hasBillingDay = Number.isFinite(billingDay) && billingDay >= 1 && billingDay <= 28
-
-  let grantDates: number[]
-  let source: 'billing_day' | 'observed'
-  if (hasBillingDay) {
-    grantDates = getRecentGrantDates(nowMs, billingDay)
-    source = 'billing_day'
-  } else {
-    const anchor = earliestObservedAt ?? nowMs
-    const anchorDate = new Date(anchor)
-    const rawDates = getRecentGrantDates(nowMs, anchorDate.getDate())
-    // Do not fabricate grant batches earlier than our earliest observed positive-balance log
-    const filtered = rawDates.filter((ts) => ts >= anchor - DAY_MS)
-    grantDates = filtered.length > 0 ? filtered : rawDates.slice(0, 1)
-    source = 'observed'
-  }
-
-  if (grantDates.length === 0) return null
-
-  let remaining = Math.min(balance, Math.max(balance, rollingCapCu))
-  const batches: ExpirationBatch[] = []
-  for (const grantedAt of grantDates) {
-    if (remaining <= 0.005) break
-    const alloc = Math.min(monthlyCu, remaining)
-    const expiresAt = grantedAt + EXPIRATION_DAYS * DAY_MS
-    const daysLeft = Math.max(0, Math.ceil((expiresAt - nowMs) / DAY_MS))
-    batches.push({
-      grantedAt,
-      expiresAt,
-      remainingCu: Number(alloc.toFixed(2)),
-      daysLeft
-    })
-    remaining -= alloc
-  }
-
-  if (remaining > 0.005 && batches.length > 0) {
-    batches[0].remainingCu = Number((batches[0].remainingCu + remaining).toFixed(2))
-  }
-
-  batches.sort((a, b) => a.expiresAt - b.expiresAt)
-  const soonest = batches[0]
-  return {
-    source,
-    rollingCapCu,
-    soonestExpiresAt: soonest.expiresAt,
-    soonestDaysLeft: soonest.daysLeft,
-    soonestCu: soonest.remainingCu,
-    batches
-  }
-}
-
-export function computeHealthLevel(
-  state: Pick<
-    ColabSnapshot,
-    'status' | 'balance' | 'usageRate' | 'activeAssignments' | 'earliestObservedAt' | 'settings'
-  >,
-  nowMs?: number
-): HealthLevel {
-  if (state.status === 'error') return 'critical'
-  if (state.balance === null) return 'unknown'
-  if (state.balance < state.settings.lowBalanceThreshold) return 'critical'
-  const rate = state.usageRate ?? 0
-  const expiry = estimateExpiration({
-    balance: state.balance,
-    monthlyCu: state.settings.planMonthlyCu,
-    billingDay: state.settings.billingDay,
-    earliestObservedAt: state.earliestObservedAt,
-    nowMs
-  })
-  if (rate >= 5 || (expiry && expiry.soonestDaysLeft <= 14)) return 'strained'
-  if (rate > 0 || state.activeAssignments > 0) return 'busy'
-  return 'ok'
-}
-
-export function formatShortDate(ms: number): string {
+export function formatLocalDateKey(ms: number): string {
   const d = new Date(ms)
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
@@ -386,35 +206,98 @@ export function formatShortDate(ms: number): string {
   return `${y}-${m}-${day}`
 }
 
-export function shouldRecordSample(
-  history: readonly ColabSample[],
-  next: ColabSample,
+export function localMidnightMs(ms: number): number {
+  const d = new Date(ms)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime()
+}
+
+export function shouldRecordUsagePoint(
+  points: readonly UsagePoint[],
+  next: UsagePoint,
   minIntervalMs = 10 * 60 * 1000
 ): boolean {
-  if (history.length === 0) return true
-  const prev = history[history.length - 1]
+  if (points.length === 0) return true
+  if (next.deltaCu > 0) return true
+  const prev = points[points.length - 1]
   if (Math.abs(prev.balance - next.balance) >= 0.01) return true
   if (Math.abs(prev.usageRate - next.usageRate) >= 0.01) return true
-  if (prev.activeAssignments !== next.activeAssignments) return true
+  if (prev.hardware !== next.hardware) return true
+  if (
+    prev.utilPct !== next.utilPct &&
+    (prev.utilPct === null || next.utilPct === null || Math.abs(prev.utilPct - next.utilPct) >= 5)
+  ) {
+    return true
+  }
   return next.at - prev.at >= minIntervalMs
 }
 
-export function formatHours(hours: number): string {
-  if (!Number.isFinite(hours) || hours < 0) return '--'
-  if (hours >= 100) return `${Math.round(hours)}h`
-  if (hours >= 1) return `${hours.toFixed(1)}h`
-  const mins = Math.max(0, Math.round(hours * 60))
-  return `${mins}m`
+export function pruneUsagePoints(
+  points: readonly UsagePoint[],
+  nowMs: number,
+  maxAgeDays = MAX_DETAIL_DAYS,
+  maxCount = 2400
+): UsagePoint[] {
+  const cutoff = nowMs - maxAgeDays * DAY_MS
+  const recent = points.filter((p) => p.at >= cutoff)
+  return recent.length > maxCount ? recent.slice(-maxCount) : recent
 }
 
-export function formatRateRange(balance: number, spec: AcceleratorSpec): string {
-  if (balance <= 0) return '0h'
-  const minH = balance / spec.rateMax
-  const maxH = balance / spec.rateMin
-  if (Math.abs(spec.rateMax - spec.rateMin) < 0.05) {
-    return `~${formatHours(minH)}`
+export function upsertDailyUsage(
+  rollups: readonly DailyUsageRollup[],
+  point: UsagePoint,
+  nowMs: number = point.at
+): DailyUsageRollup[] {
+  if (point.deltaCu <= 0) {
+    const cutoff = nowMs - MAX_DAILY_ROLLUP_DAYS * DAY_MS
+    return rollups.filter((r) => r.ts >= cutoff)
   }
-  return `${formatHours(minH)}–${formatHours(maxH)}`
+
+  const date = formatLocalDateKey(point.at)
+  const ts = localMidnightMs(point.at)
+  const next = rollups.map((r) => ({ ...r }))
+  const existing = next.find((r) => r.date === date)
+
+  const pickSource = (a: UtilSource | null, b: UtilSource | null): UtilSource | null => {
+    if (a === 'nvidia-smi' || b === 'nvidia-smi') return 'nvidia-smi'
+    return a ?? b ?? null
+  }
+
+  if (existing) {
+    existing.deltaCu = Number((existing.deltaCu + point.deltaCu).toFixed(4))
+    if (typeof point.utilPct === 'number' && Number.isFinite(point.utilPct)) {
+      existing.weightedUtilSum += point.deltaCu * point.utilPct
+      existing.weightedUtilCu += point.deltaCu
+    }
+    existing.utilSource = pickSource(existing.utilSource, point.utilSource)
+  } else {
+    next.push({
+      date,
+      ts,
+      deltaCu: Number(point.deltaCu.toFixed(4)),
+      weightedUtilSum:
+        typeof point.utilPct === 'number' && Number.isFinite(point.utilPct)
+          ? point.deltaCu * point.utilPct
+          : 0,
+      weightedUtilCu:
+        typeof point.utilPct === 'number' && Number.isFinite(point.utilPct) ? point.deltaCu : 0,
+      utilSource: point.utilSource
+    })
+  }
+
+  const cutoff = nowMs - MAX_DAILY_ROLLUP_DAYS * DAY_MS
+  return next.filter((r) => r.ts >= cutoff).sort((a, b) => a.ts - b.ts)
+}
+
+export function computeHealthLevel(
+  state: Pick<ColabSnapshot, 'status' | 'balance' | 'usageRate' | 'activeAssignments' | 'settings'>
+): HealthLevel {
+  if (state.status === 'error') return 'critical'
+  if (state.balance === null) return 'unknown'
+  if (state.balance < state.settings.lowBalanceThreshold) return 'critical'
+  const rate = state.usageRate ?? 0
+  if (rate >= 5) return 'strained'
+  if (rate > 0 || state.activeAssignments > 0) return 'busy'
+  return 'ok'
 }
 
 export function classifyError(stderrOrMessage: string): 'missing_cli' | 'auth' | 'command' {

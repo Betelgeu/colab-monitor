@@ -11,50 +11,51 @@
         height: 800px;
         margin: 0;
         overflow: hidden;
-        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', system-ui, sans-serif;
       }
       html.dark body {
-        color: #eceef2;
+        color: #F5F5F7;
         background:
-          radial-gradient(760px 520px at 78% 36%, rgb(122 162 255 / 0.12), transparent 70%),
-          radial-gradient(560px 420px at 14% 86%, rgb(74 222 128 / 0.08), transparent 70%),
-          #0c0d10;
+          radial-gradient(760px 520px at 78% 36%, rgba(48, 209, 88, 0.08), transparent 70%),
+          #0B0C0E;
       }
       html.light body {
-        color: #17181c;
+        color: #1D1D1F;
         background:
-          radial-gradient(760px 520px at 78% 36%, rgb(37 99 235 / 0.08), transparent 70%),
-          radial-gradient(560px 420px at 14% 86%, rgb(21 128 61 / 0.06), transparent 70%),
-          #eceef3;
+          radial-gradient(760px 520px at 78% 36%, rgba(48, 209, 88, 0.06), transparent 70%),
+          #EAEAEF;
       }
       .stage {
         width: 1280px;
         height: 800px;
         display: grid;
-        grid-template-columns: 380px 1fr;
+        grid-template-columns: 360px 1fr;
         align-items: center;
-        gap: 32px;
+        gap: 36px;
         padding: 0 44px 0 64px;
       }
-      .copy h1 { font-size: 36px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 16px; }
-      .copy p { font-size: 16px; line-height: 1.55; opacity: 0.78; margin: 0 0 14px; }
-      .frames { display: flex; gap: 24px; align-items: flex-start; height: 800px; padding-top: 40px; box-sizing: border-box; }
+      .copy h1 { font-size: 36px; font-weight: 700; letter-spacing: -0.025em; margin: 0 0 16px; }
+      .copy p { font-size: 15.5px; line-height: 1.55; opacity: 0.76; margin: 0 0 14px; }
+      .frames { display: flex; gap: 24px; align-items: flex-start; height: 800px; padding-top: 34px; box-sizing: border-box; }
       .frame {
+        position: relative;
         width: 380px;
-        height: 720px;
+        height: 732px;
         overflow: hidden;
-        border-radius: 14px;
+        border-radius: 16px;
         border: 1px solid var(--cm-border);
         background: var(--cm-bg);
-        box-shadow: 0 22px 54px rgb(0 0 0 / 0.28);
+        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.24);
       }
-      .frame .cm { padding: 12px 14px; height: 720px; overflow-y: auto; scrollbar-width: none; }
+      .frame .cm { min-height: 732px; }
+      .frame .cm-scrim,
+      .frame .cm-drawer { position: absolute; }
     </style>
   </head>
   <body>
     <div class="stage">
       <div class="copy">
-        <h1 id="heading">Colab Monitor</h1>
+        <h1>Colab Monitor</h1>
         <p id="p1"></p>
         <p id="p2"></p>
       </div>
@@ -68,136 +69,154 @@
 
       const params = new URLSearchParams(location.search)
       const theme = params.get('theme') === 'light' ? 'light' : 'dark'
-      const scene = params.get('scene') === 'trends' ? 'trends' : 'overview'
+      const scene = params.get('scene') === 'trends' ? 'settings' : 'overview'
       document.documentElement.className = theme
 
-      const now = Date.now()
-      const DAY = 24 * 60 * 60 * 1000
-      const history = [
-        { at: now - 10 * 3600e3, balance: 368.4, usageRate: 0, activeAssignments: 0 },
-        { at: now - 8 * 3600e3, balance: 362.0, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 6 * 3600e3, balance: 353.5, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 4 * 3600e3, balance: 342.2, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 2 * 3600e3, balance: 330.6, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 1800e3, balance: 324.9, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 25e3, balance: 320.5, usageRate: 6.8, activeAssignments: 1 }
-      ]
+      const now = new Date(2026, 11, 20, 17, 30, 0).getTime()
+      const HOUR = 60 * 60 * 1000
+      const SLOT = 12 * HOUR
+      const endMs = Math.ceil(now / SLOT) * SLOT
+      const startMs = endMs - 14 * SLOT
 
-      const availability = [
-        { at: now, hour: 1, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 2, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 4, tier: 'A100-80', outcome: 'ok' },
-        { at: now, hour: 6, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 9, tier: 'G4', outcome: 'capacity' },
-        { at: now, hour: 10, tier: 'G4', outcome: 'capacity' },
-        { at: now, hour: 14, tier: 'A100-80', outcome: 'capacity' },
-        { at: now, hour: 15, tier: 'L4', outcome: 'ok' },
-        { at: now, hour: 16, tier: 'L4', outcome: 'capacity' },
-        { at: now, hour: 21, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 23, tier: 'G4', outcome: 'ok' }
+      const slotSpecs = [
+        { slot: 0, cu: 10.6, util: 78, src: 'nvidia-smi' },
+        { slot: 1, cu: 16.4, util: 84, src: 'nvidia-smi' },
+        { slot: 2, cu: 12.2, util: 82, src: 'nvidia-smi' },
+        { slot: 3, cu: 18.8, util: 86, src: 'nvidia-smi' },
+        { slot: 4, cu: 16.2, util: 22, src: 'nvidia-smi' },
+        { slot: 6, cu: 9.8, util: 76, src: 'nvidia-smi' },
+        { slot: 7, cu: 13.8, util: 80, src: 'nvidia-smi' },
+        { slot: 8, cu: 14.0, util: 85, src: 'nvidia-smi' },
+        { slot: 9, cu: 17.6, util: 88, src: 'nvidia-smi' },
+        { slot: 10, cu: 15.8, util: 20, src: 'kernel-state' },
+        { slot: 12, cu: 10.4, util: 77, src: 'nvidia-smi' },
+        { slot: 13, cu: 16.6, util: 86, src: 'nvidia-smi' }
       ]
+      const rawTotal = slotSpecs.reduce((s, x) => s + x.cu, 0)
+      const scale = 142.4 / rawTotal
+      let bal = 1097.27
+      const usagePoints = slotSpecs.map((item) => {
+        const deltaCu = Number((item.cu * scale).toFixed(2))
+        bal = Number((bal - deltaCu).toFixed(2))
+        return {
+          at: startMs + item.slot * SLOT + 3 * HOUR,
+          deltaCu,
+          usageRate: 11.7,
+          balance: bal,
+          utilPct: item.util,
+          utilSource: item.src,
+          hardware: 'A100'
+        }
+      })
 
-      const burningState = {
+      const availPattern = [
+        'ok', 'ok', 'cap', 'ok', 'ok', null,
+        'ok', 'ok', 'cap', 'ok', 'ok', 'ok',
+        'ok', null, 'ok', null, null, 'ok',
+        'cap', 'ok', 'ok', null, 'ok', 'ok'
+      ]
+      const availability = []
+      availPattern.forEach((p, hour) => {
+        if (!p) return
+        availability.push({ at: now - 3600e3, hour, tier: 'A100', outcome: p === 'ok' ? 'ok' : 'capacity' })
+      })
+
+      const baseState = {
         status: 'ok',
-        balance: 320.5,
-        usageRate: 6.8,
+        balance: 954.87,
+        usageRate: 11.7,
         activeAssignments: 1,
         sessions: [
           {
             name: 'gpu-train',
-            endpoint: 'm-s-demo-usw1c-9a2f',
+            endpoint: 'm-s-demo-a100-9f2a',
             hardware: 'A100',
             shape: 'High-RAM',
             variant: 'GPU',
             status: 'BUSY (train.py)',
-            isOrphan: false
+            isOrphan: false,
+            utilPct: 86,
+            utilSource: 'nvidia-smi',
+            vramUsedGb: 54,
+            vramTotalGb: 80,
+            startedAt: now - 24 * 60_000,
+            sessionCuSpent: 4.68
           }
         ],
-        eligibility: {
-          eligibleGpus: ['G4', 'A100', 'L4', 'T4'],
-          ineligibleGpus: ['H100'],
-          eligibleTpus: ['V6E1', 'V5E1']
-        },
-        earliestObservedAt: now - 28 * DAY,
-        lastUpdated: now - 12e3,
-        history,
+        usagePoints,
+        dailyUsage: [],
         availability,
-        waitlist: null,
-        pendingClaim: null,
-        idleSinceByEndpoint: {},
+        eligibility: { eligibleGpus: ['G4', 'A100', 'L4', 'T4'], ineligibleGpus: [], eligibleTpus: [] },
+        launchChain: [
+          { id: 'G4', enabled: true },
+          { id: 'A100', enabled: true },
+          { id: 'L4', enabled: true },
+          { id: 'T4', enabled: true }
+        ],
+        launchStatus: null,
+        lastUpdated: now - 15_000,
         error: null,
         errorKind: 'none',
-        colabPath: '/usr/local/bin/colab',
+        colabPath: '/opt/homebrew/bin/colab',
         refreshing: false,
+        idleSinceByEndpoint: {},
         settings: {
           language: 'en',
           autoRefresh: true,
           refreshIntervalSec: 300,
           lowBalanceThreshold: 50,
-          planMonthlyCu: 200,
-          billingDay: 20,
           idleAlertMinutes: 15,
-          waitlistIntervalSec: 180,
-          waitlistAutoReleaseMin: 15,
           colabBinPath: ''
         }
       }
 
-      const idleWaitlistState = {
-        ...burningState,
-        usageRate: 0,
-        activeAssignments: 0,
-        sessions: [],
-        waitlist: {
-          active: true,
-          tiers: ['G4', 'A100-80'],
-          sessionName: 'gpu-g4',
-          attempt: 2,
-          maxAttempts: 12,
-          intervalSec: 180,
-          nextRetryAt: now + 95_000,
-          lastAttemptAt: now - 85_000,
-          lastMessage: 'G4 (96GB) at capacity',
-          tryingTier: null
-        }
-      }
-
-      if (scene === 'trends') {
+      if (scene === 'settings') {
         document.getElementById('p1').textContent =
-          '24-hour GPU availability heatmap reveals when G4 and A100 actually open up, alongside your 120-sample balance curve.'
+          'Grouped macOS-style preferences keep polling intervals, low-balance alerts, CLI path, and sample records neatly tucked away.'
         document.getElementById('p2').textContent =
-          'Configure idle-burn alerts, polite waitlist intervals, auto-release timeouts, and English / 简体中文 right inside the panel.'
+          'Switch seamlessly between English and 简体中文, or inspect and clear local telemetry logs.'
 
         mountColabView(document.getElementById('panel-left'), {
-          preview: true,
-          initialState: burningState,
-          initialTab: 'trend',
-          initialLocale: 'en'
+          initialState: baseState,
+          initialLocale: 'en',
+          initialOverlay: 'settings',
+          initialShowLogs: true,
+          nowProvider: () => now
         })
         mountColabView(document.getElementById('panel-right'), {
-          preview: true,
-          initialState: burningState,
-          initialTab: 'settings',
-          initialLocale: 'en'
+          initialState: {
+            ...baseState,
+            usageRate: 0,
+            activeAssignments: 0,
+            sessions: []
+          },
+          initialLocale: 'en',
+          nowProvider: () => now
         })
       } else {
         document.getElementById('p1').textContent =
-          'Smart GPU fallback launch across G4 → A100 → L4 → T4, polite waitlist with auto-release, and one-click Notebook / SSH / Agent handoff.'
+          'Water-level efficiency capsules pair CU burn height against live GPU utilization, exposing idle waste at a glance.'
         document.getElementById('p2').textContent =
-          'Monitor live CU burn, 90-day FIFO expiration batches, and unlocked accelerators without leaving Orca.'
+          'Launch with one click across your custom G4 → A100 → L4 → T4 priority ladder, or drag to reorder tiers.'
 
         mountColabView(document.getElementById('panel-left'), {
-          preview: true,
-          initialState: burningState,
-          initialTab: 'overview',
-          initialLocale: 'en'
+          initialState: baseState,
+          initialLocale: 'en',
+          nowProvider: () => now
         })
         mountColabView(document.getElementById('panel-right'), {
-          preview: true,
-          initialState: idleWaitlistState,
-          initialTab: 'overview',
-          initialScroll: 430,
-          initialLocale: 'en'
+          initialState: {
+            ...baseState,
+            launchChain: [
+              { id: 'G4', enabled: true },
+              { id: 'A100', enabled: true },
+              { id: 'L4', enabled: true },
+              { id: 'T4', enabled: false }
+            ]
+          },
+          initialLocale: 'en',
+          initialOverlay: 'reorder',
+          nowProvider: () => now
         })
       }
     </script>

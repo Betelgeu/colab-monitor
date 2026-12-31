@@ -1,6 +1,15 @@
-// Shared panel <-> worker contract for Colab Monitor.
+// Shared panel <-> worker contract for Colab Monitor (Apple Precision).
 
 export type HealthLevel = 'ok' | 'busy' | 'strained' | 'critical' | 'unknown'
+
+export type GpuTierId = 'G4' | 'A100' | 'L4' | 'T4'
+
+export type UtilSource = 'nvidia-smi' | 'kernel-state'
+
+export interface PriorityTierEntry {
+  id: GpuTierId
+  enabled: boolean
+}
 
 export interface ColabSession {
   name: string
@@ -10,13 +19,31 @@ export interface ColabSession {
   variant: string
   status: string | null
   isOrphan: boolean
+  utilPct: number | null
+  utilSource: UtilSource | null
+  vramUsedGb: number | null
+  vramTotalGb: number | null
+  startedAt: number | null
+  sessionCuSpent: number | null
 }
 
-export interface ColabSample {
+export interface UsagePoint {
   at: number
-  balance: number
+  deltaCu: number
   usageRate: number
-  activeAssignments: number
+  balance: number
+  utilPct: number | null
+  utilSource: UtilSource | null
+  hardware: string | null
+}
+
+export interface DailyUsageRollup {
+  date: string
+  ts: number
+  deltaCu: number
+  weightedUtilSum: number
+  weightedUtilCu: number
+  utilSource: UtilSource | null
 }
 
 export interface ColabEligibility {
@@ -25,25 +52,13 @@ export interface ColabEligibility {
   eligibleTpus: string[]
 }
 
-export interface WaitlistState {
+export interface LaunchStatus {
   active: boolean
-  tiers: string[]
-  sessionName: string
-  attempt: number
-  maxAttempts: number
-  intervalSec: number
-  nextRetryAt: number | null
-  lastAttemptAt: number | null
-  lastMessage: string | null
-  tryingTier: string | null
-}
-
-export interface PendingClaim {
-  sessionName: string
-  endpoint: string
-  hardware: string
-  acquiredAt: number
-  autoReleaseAt: number
+  mode: 'single' | 'ladder'
+  tiers: GpuTierId[]
+  tryingTier: GpuTierId | null
+  startedAt: number
+  message: string | null
 }
 
 export interface AvailabilityRecord {
@@ -58,11 +73,7 @@ export interface ColabSettings {
   autoRefresh: boolean
   refreshIntervalSec: number
   lowBalanceThreshold: number
-  planMonthlyCu: number
-  billingDay: number
   idleAlertMinutes: number
-  waitlistIntervalSec: number
-  waitlistAutoReleaseMin: number
   colabBinPath: string
 }
 
@@ -72,17 +83,17 @@ export interface ColabSnapshot {
   usageRate: number | null
   activeAssignments: number
   sessions: ColabSession[]
-  history: ColabSample[]
+  usagePoints: UsagePoint[]
+  dailyUsage: DailyUsageRollup[]
+  availability: AvailabilityRecord[]
   eligibility: ColabEligibility | null
-  earliestObservedAt: number | null
+  launchChain: PriorityTierEntry[]
+  launchStatus: LaunchStatus | null
   lastUpdated: number | null
   error: string | null
   errorKind: 'none' | 'missing_cli' | 'auth' | 'command'
   colabPath: string | null
   refreshing: boolean
-  waitlist: WaitlistState | null
-  pendingClaim: PendingClaim | null
-  availability: AvailabilityRecord[]
   idleSinceByEndpoint: Record<string, number>
   settings: ColabSettings
 }
@@ -93,20 +104,25 @@ declare module 'orca' {
     'colab.refresh': { input?: { silent?: boolean; locale?: string }; output: ColabSnapshot }
     'colab.launch': {
       input: {
-        tiers: string[]
+        tiers?: GpuTierId[]
+        mode?: 'single' | 'ladder'
         sessionName?: string
-        mode: 'once' | 'waitlist'
-        intervalSec?: number
-        maxAttempts?: number
       }
       output: ColabSnapshot
     }
-    'colab.cancelWaitlist': { output: ColabSnapshot }
-    'colab.claimSession': { input: { endpoint: string }; output: ColabSnapshot }
-    'colab.clearAvailability': { output: ColabSnapshot }
+    'colab.cancelLaunch': { output: ColabSnapshot }
+    'colab.updateLaunchChain': {
+      input: { chain: PriorityTierEntry[] }
+      output: ColabSnapshot
+    }
+    'colab.openWeb': {
+      input: { target: string; endpoint: string }
+      output: { url: string }
+    }
     'colab.stopSession': { input: { target: string }; output: ColabSnapshot }
     'colab.stopAll': { output: ColabSnapshot }
     'colab.clearHistory': { output: ColabSnapshot }
+    'colab.clearAvailability': { output: ColabSnapshot }
     'colab.updateSettings': { input: Partial<ColabSettings>; output: ColabSnapshot }
   }
   interface PluginPanelEvents {

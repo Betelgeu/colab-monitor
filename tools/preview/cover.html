@@ -11,43 +11,39 @@
         height: 1000px;
         margin: 0;
         overflow: hidden;
-        color: #eceef2;
-        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+        color: #F5F5F7;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', system-ui, sans-serif;
         background:
-          radial-gradient(920px 620px at 78% 36%, rgb(250 204 21 / 0.14), transparent 70%),
-          radial-gradient(720px 520px at 14% 88%, rgb(74 222 128 / 0.10), transparent 70%),
-          #0b0b0e;
+          radial-gradient(920px 620px at 78% 36%, rgba(48, 209, 88, 0.11), transparent 70%),
+          #0B0C0E;
       }
       .stage {
         width: 1600px;
         height: 1000px;
         display: grid;
-        grid-template-columns: 600px 1fr;
+        grid-template-columns: 580px 1fr;
         align-items: center;
-        gap: 36px;
+        gap: 44px;
         padding: 0 56px 0 88px;
       }
-      .brand-icon { display: block; width: 120px; height: 120px; margin-bottom: 32px; }
-      .brand-title { margin: 0 0 16px; font-size: 62px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.05; }
-      .brand-sub { margin: 0 0 32px; font-size: 24px; line-height: 1.4; color: #c2c6d0; }
-      .highlights { display: grid; gap: 16px; }
-      .hl { display: flex; align-items: center; gap: 14px; font-size: 19px; color: #a3a8b5; }
-      .hl-pips { display: inline-flex; align-items: flex-end; gap: 3px; height: 18px; flex: none; }
-      .hl-pips span { width: 5px; border-radius: 1.5px; background: currentColor; }
-      .hl-pips span:nth-child(1) { height: 7px; }
-      .hl-pips span:nth-child(2) { height: 11px; }
-      .hl-pips span:nth-child(3) { height: 15px; }
-      .hl-pips span:nth-child(4) { height: 18px; }
-      .frames { display: flex; gap: 28px; align-items: flex-start; height: 1000px; padding-top: 70px; box-sizing: border-box; }
+      .brand-icon { display: block; width: 112px; height: 112px; margin-bottom: 28px; }
+      .brand-title { margin: 0 0 16px; font-size: 60px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.05; }
+      .brand-sub { margin: 0 0 32px; font-size: 22px; line-height: 1.45; color: #A1A6B3; }
+      .highlights { display: grid; gap: 14px; }
+      .hl { display: flex; align-items: center; gap: 12px; font-size: 18px; color: #D2D5DF; }
+      .hl-dot { width: 10px; height: 10px; border-radius: 999px; flex: none; }
+      .frames { display: flex; gap: 28px; align-items: flex-start; height: 1000px; padding-top: 100px; box-sizing: border-box; }
       .frame {
-        width: 410px;
-        height: 860px;
+        position: relative;
+        width: 400px;
+        height: 790px;
         overflow: hidden;
-        border-radius: 16px;
-        background: #111216;
-        box-shadow: 0 24px 64px rgb(0 0 0 / 0.65), 0 0 0 1px #2b2e38;
+        border-radius: 18px;
+        background: var(--cm-bg);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--cm-border);
       }
-      .frame .cm { padding: 14px 16px; height: 860px; overflow-y: auto; scrollbar-width: none; }
+      .frame .cm { min-height: 790px; }
+      .frame .cm-scrim { position: absolute; }
     </style>
   </head>
   <body>
@@ -55,11 +51,11 @@
       <div>
         <img class="brand-icon" src="/media/icon.png" alt="" />
         <h1 class="brand-title">Colab Monitor</h1>
-        <p class="brand-sub">Smart GPU fallback launch, polite waitlist, and live CU expiration tracking in one Orca sidebar panel.</p>
+        <p class="brand-sub">Apple Precision GPU telemetry, 24h launch availability, and one-click priority launching inside Orca.</p>
         <div class="highlights">
-          <div class="hl"><span class="hl-pips" style="color:#4ade80"><span></span><span></span><span></span><span></span></span><span>Smart G4 → A100 → L4 → T4 fallback &amp; polite waitlist</span></div>
-          <div class="hl"><span class="hl-pips" style="color:#facc15"><span></span><span></span><span></span><span></span></span><span>One-click Open Notebook, SSH &amp; Agent handoff</span></div>
-          <div class="hl"><span class="hl-pips" style="color:#fb923c"><span></span><span></span><span></span><span></span></span><span>24h GPU availability heatmap &amp; 90-day FIFO alerts</span></div>
+          <div class="hl"><span class="hl-dot" style="background:#30D158"></span><span>Water-level efficiency bars: CU burn vs. GPU utilization</span></div>
+          <div class="hl"><span class="hl-dot" style="background:#FF9F0A"></span><span>24h GPU launch success rate by tier</span></div>
+          <div class="hl"><span class="hl-dot" style="background:#F5F5F7"></span><span>Drag-to-reorder priority ladder: G4 → A100 → L4 → T4</span></div>
         </div>
       </div>
       <div class="frames">
@@ -70,109 +66,123 @@
     <script type="module">
       import { mountColabView } from '/panel/view.mjs'
 
-      const now = Date.now()
-      const DAY = 24 * 60 * 60 * 1000
-      const history = [
-        { at: now - 10 * 3600e3, balance: 368.4, usageRate: 0, activeAssignments: 0 },
-        { at: now - 8 * 3600e3, balance: 362.0, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 6 * 3600e3, balance: 353.5, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 4 * 3600e3, balance: 342.2, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 2 * 3600e3, balance: 330.6, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 1800e3, balance: 324.9, usageRate: 6.8, activeAssignments: 1 },
-        { at: now - 25e3, balance: 320.5, usageRate: 6.8, activeAssignments: 1 }
-      ]
+      const now = new Date(2026, 11, 20, 17, 30, 0).getTime()
+      const HOUR = 60 * 60 * 1000
+      const SLOT = 12 * HOUR
+      const endMs = Math.ceil(now / SLOT) * SLOT
+      const startMs = endMs - 14 * SLOT
 
-      const availability = [
-        { at: now, hour: 1, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 2, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 4, tier: 'A100-80', outcome: 'ok' },
-        { at: now, hour: 6, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 9, tier: 'G4', outcome: 'capacity' },
-        { at: now, hour: 10, tier: 'G4', outcome: 'capacity' },
-        { at: now, hour: 14, tier: 'A100-80', outcome: 'capacity' },
-        { at: now, hour: 15, tier: 'L4', outcome: 'ok' },
-        { at: now, hour: 16, tier: 'L4', outcome: 'capacity' },
-        { at: now, hour: 21, tier: 'G4', outcome: 'ok' },
-        { at: now, hour: 23, tier: 'G4', outcome: 'ok' }
+      const slotSpecs = [
+        { slot: 0, cu: 10.6, util: 78, src: 'nvidia-smi' },
+        { slot: 1, cu: 16.4, util: 84, src: 'nvidia-smi' },
+        { slot: 2, cu: 12.2, util: 82, src: 'nvidia-smi' },
+        { slot: 3, cu: 18.8, util: 86, src: 'nvidia-smi' },
+        { slot: 4, cu: 16.2, util: 22, src: 'nvidia-smi' },
+        { slot: 6, cu: 9.8, util: 76, src: 'nvidia-smi' },
+        { slot: 7, cu: 13.8, util: 80, src: 'nvidia-smi' },
+        { slot: 8, cu: 14.0, util: 85, src: 'nvidia-smi' },
+        { slot: 9, cu: 17.6, util: 88, src: 'nvidia-smi' },
+        { slot: 10, cu: 15.8, util: 20, src: 'kernel-state' },
+        { slot: 12, cu: 10.4, util: 77, src: 'nvidia-smi' },
+        { slot: 13, cu: 16.6, util: 86, src: 'nvidia-smi' }
       ]
+      const rawTotal = slotSpecs.reduce((s, x) => s + x.cu, 0)
+      const scale = 142.4 / rawTotal
+      let bal = 1097.27
+      const usagePoints = slotSpecs.map((item) => {
+        const deltaCu = Number((item.cu * scale).toFixed(2))
+        bal = Number((bal - deltaCu).toFixed(2))
+        return {
+          at: startMs + item.slot * SLOT + 3 * HOUR,
+          deltaCu,
+          usageRate: 11.7,
+          balance: bal,
+          utilPct: item.util,
+          utilSource: item.src,
+          hardware: 'A100'
+        }
+      })
+
+      const availPattern = [
+        'ok', 'ok', 'cap', 'ok', 'ok', null,
+        'ok', 'ok', 'cap', 'ok', 'ok', 'ok',
+        'ok', null, 'ok', null, null, 'ok',
+        'cap', 'ok', 'ok', null, 'ok', 'ok'
+      ]
+      const availability = []
+      availPattern.forEach((p, hour) => {
+        if (!p) return
+        availability.push({ at: now - 3600e3, hour, tier: 'A100', outcome: p === 'ok' ? 'ok' : 'capacity' })
+      })
 
       const base = {
         status: 'ok',
-        balance: 320.5,
-        usageRate: 6.8,
+        balance: 954.87,
+        usageRate: 11.7,
         activeAssignments: 1,
         sessions: [
           {
             name: 'gpu-train',
-            endpoint: 'm-s-demo-usw1c-9a2f',
+            endpoint: 'm-s-demo-a100-9f2a',
             hardware: 'A100',
             shape: 'High-RAM',
             variant: 'GPU',
             status: 'BUSY (train.py)',
-            isOrphan: false
+            isOrphan: false,
+            utilPct: 86,
+            utilSource: 'nvidia-smi',
+            vramUsedGb: 54,
+            vramTotalGb: 80,
+            startedAt: now - 24 * 60_000,
+            sessionCuSpent: 4.68
           }
         ],
-        eligibility: {
-          eligibleGpus: ['G4', 'A100', 'L4', 'T4'],
-          ineligibleGpus: ['H100'],
-          eligibleTpus: ['V6E1', 'V5E1']
-        },
-        earliestObservedAt: now - 28 * DAY,
-        lastUpdated: now - 12e3,
-        history,
+        usagePoints,
+        dailyUsage: [],
         availability,
-        waitlist: null,
-        pendingClaim: null,
-        idleSinceByEndpoint: {},
+        eligibility: { eligibleGpus: ['G4', 'A100', 'L4', 'T4'], ineligibleGpus: [], eligibleTpus: [] },
+        launchChain: [
+          { id: 'G4', enabled: true },
+          { id: 'A100', enabled: true },
+          { id: 'L4', enabled: true },
+          { id: 'T4', enabled: true }
+        ],
+        launchStatus: null,
+        lastUpdated: now - 15_000,
         error: null,
         errorKind: 'none',
-        colabPath: '/usr/local/bin/colab',
+        colabPath: '/opt/homebrew/bin/colab',
         refreshing: false,
+        idleSinceByEndpoint: {},
         settings: {
           language: 'en',
           autoRefresh: true,
           refreshIntervalSec: 300,
           lowBalanceThreshold: 50,
-          planMonthlyCu: 200,
-          billingDay: 20,
           idleAlertMinutes: 15,
-          waitlistIntervalSec: 180,
-          waitlistAutoReleaseMin: 15,
           colabBinPath: ''
         }
       }
 
       mountColabView(document.getElementById('panel-left'), {
-        preview: true,
         initialState: base,
-        initialTab: 'overview',
-        initialLocale: 'en'
+        initialLocale: 'en',
+        nowProvider: () => now
       })
 
       mountColabView(document.getElementById('panel-right'), {
-        preview: true,
         initialState: {
           ...base,
-          usageRate: 0,
-          activeAssignments: 0,
-          sessions: [],
-          waitlist: {
-            active: true,
-            tiers: ['G4', 'A100-80'],
-            sessionName: 'gpu-g4',
-            attempt: 2,
-            maxAttempts: 12,
-            intervalSec: 180,
-            nextRetryAt: now + 95_000,
-            lastAttemptAt: now - 85_000,
-            lastMessage: 'G4 (96GB) at capacity',
-            tryingTier: null
-          }
+          launchChain: [
+            { id: 'G4', enabled: true },
+            { id: 'A100', enabled: true },
+            { id: 'L4', enabled: true },
+            { id: 'T4', enabled: false }
+          ]
         },
-        initialTab: 'overview',
-        initialExpandedGpu: 'G4',
-        initialScroll: 460,
-        initialLocale: 'en'
+        initialLocale: 'en',
+        initialOverlay: 'reorder',
+        nowProvider: () => now
       })
     </script>
   </body>

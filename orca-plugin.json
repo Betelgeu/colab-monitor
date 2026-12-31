@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "colab-monitor",
   "name": "Colab Monitor",
-  "version": "2.1.1",
-  "description": "Google Colab GPU/TPU & compute-unit workstation for Orca: smart fallback GPU launch, polite GPU waitlist with auto-release, one-click browser/SSH/Agent handoff, idle-burn alerts, 24h availability heatmap, and 90-day FIFO expiration countdown.",
+  "version": "2.2.0",
+  "description": "Apple Precision Google Colab GPU & compute-unit instrument for Orca: water-level compute efficiency telemetry, 24h GPU launch success rates, live runtime SSH/Web/Stop controls, and one-click priority-ladder GPU launching.",
   "author": {
     "name": "Denszh",
     "url": "https://github.com/Denszh"
@@ -15,25 +15,25 @@
   "icon": "media/icon.png",
   "cover": {
     "path": "media/cover.png",
-    "alt": "Colab Monitor dark theme: CU balance sparkline, active A100 burn, smart GPU launcher, 90-day FIFO expiry, and GPU/TPU matrix."
+    "alt": "Colab Monitor: water-level compute efficiency chart, 24h launch success bars, active GPU runtime controls, and one-click priority launch."
   },
   "screenshots": [
     {
       "path": "media/screenshot-dark.png",
-      "alt": "Colab Monitor dark theme: overview with live CU sparkline, active A100 handoff, smart GPU launcher, and hardware runway matrix.",
-      "caption": "Smart GPU fallback launch, active burn tracking, and hardware runway matrix (Dark)",
+      "alt": "Colab Monitor dark theme: compute efficiency water-level chart, 24h launch success bars, active GPU runtime, and quick priority launcher.",
+      "caption": "Compute efficiency telemetry, 24h launch success bars, and one-click priority launch (Dark)",
       "theme": "dark"
     },
     {
       "path": "media/screenshot-light.png",
-      "alt": "Colab Monitor light theme: overview with CU balance, smart GPU launcher, unlocked accelerators, and interactive GPU runway matrix.",
-      "caption": "Smart GPU launch, unlocked accelerators, and hardware runway matrix (Light)",
+      "alt": "Colab Monitor light theme: Apple Precision porcelain sidebar panel with efficiency bars, active A100 telemetry, and priority reorder sheet.",
+      "caption": "Apple Precision light interface with GPU priority reorder sheet (Light)",
       "theme": "light"
     },
     {
       "path": "media/screenshot-trends.png",
-      "alt": "Colab Monitor dark theme: Trends tab with 24-hour GPU availability heatmap, multi-stop balance curve, and Preferences tab.",
-      "caption": "24h GPU availability heatmap, balance trends, and live preferences",
+      "alt": "Colab Monitor settings drawer with polling preferences, alert thresholds, language switcher, and local sample records.",
+      "caption": "Grouped preferences drawer with local sampling records",
       "theme": "dark"
     }
   ],
@@ -63,10 +63,6 @@
         "title": "Colab Monitor: Refresh Usage"
       },
       {
-        "id": "colab.cancelWaitlist",
-        "title": "Colab Monitor: Cancel GPU Waitlist"
-      },
-      {
         "id": "colab.stopAll",
         "title": "Colab Monitor: Stop All Active Sessions"
       }
@@ -94,7 +90,7 @@
       {
         "key": "autoRefresh",
         "title": "Auto-refresh in background",
-        "description": "Periodically poll colab usage and active sessions to keep the status bar and trend log up to date.",
+        "description": "Periodically poll colab usage, active sessions, and GPU telemetry.",
         "type": "boolean",
         "default": true
       },
@@ -117,65 +113,23 @@
       {
         "key": "lowBalanceThreshold",
         "title": "Low-balance threshold (CU)",
-        "description": "Highlight balance as critical and send a desktop notification when remaining CU drops below this threshold.",
+        "description": "Highlight balance and send a desktop notification when remaining CU drops below this threshold.",
         "type": "number",
         "default": 50
       },
       {
-        "key": "planMonthlyCu",
-        "title": "Monthly plan allotment (CU)",
-        "description": "Used to estimate 90-day FIFO expiration batches and rolling capacity.",
-        "type": "integer",
-        "default": 200,
-        "enum": [0, 100, 200, 500, 1000],
-        "enumLabels": [
-          "Off",
-          "100 CU/mo (Colab Pro)",
-          "200 CU/mo (Google AI Pro)",
-          "500 CU/mo (Colab Pro+)",
-          "1000 CU/mo"
-        ]
-      },
-      {
-        "key": "billingDay",
-        "title": "Monthly billing day (1–28)",
-        "description": "Set 0 to auto-estimate from your earliest local colab.log entry, or pick your subscription renewal day for tighter 90-day expiration estimates.",
-        "type": "integer",
-        "default": 0,
-        "minimum": 0,
-        "maximum": 28
-      },
-      {
         "key": "idleAlertMinutes",
-        "title": "Idle burn alert",
-        "description": "Send a desktop notification when an active GPU/TPU runtime stays IDLE continuously for this long.",
+        "title": "Idle runtime alert",
+        "description": "Send a desktop notification when an active runtime stays idle continuously for this duration.",
         "type": "integer",
         "default": 15,
         "enum": [0, 10, 15, 30, 60],
         "enumLabels": ["Off", "10 min", "15 min", "30 min", "60 min"]
       },
       {
-        "key": "waitlistIntervalSec",
-        "title": "Polite waitlist interval",
-        "description": "Minimum wait between GPU waitlist allocation attempts (enforced >= 120s to respect Colab rate limits).",
-        "type": "integer",
-        "default": 180,
-        "enum": [120, 180, 300],
-        "enumLabels": ["2 min", "3 min", "5 min"]
-      },
-      {
-        "key": "waitlistAutoReleaseMin",
-        "title": "Auto-release unclaimed waitlist GPU",
-        "description": "Automatically stop a waitlist-acquired runtime if it remains unclaimed and IDLE past this duration.",
-        "type": "integer",
-        "default": 15,
-        "enum": [0, 10, 15, 30],
-        "enumLabels": ["Off", "10 min", "15 min", "30 min"]
-      },
-      {
         "key": "colabBinPath",
         "title": "colab CLI path",
-        "description": "Leave empty to auto-detect ~/.local/bin/colab and GeminiDock's venv.",
+        "description": "Leave empty to auto-detect ~/.local/bin/colab, /opt/homebrew/bin/colab, or /usr/local/bin/colab.",
         "type": "string",
         "default": "",
         "placeholder": "Auto-detect"

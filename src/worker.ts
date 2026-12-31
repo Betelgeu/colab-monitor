@@ -1,82 +1,107 @@
-import { execFile } from 'node:child_process'
-import { accessSync, constants, readFileSync } from 'node:fs'
+import { execFile, type ChildProcess } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  clampWaitlistPolicy,
+  buildColabNotebookUrl,
   classifyAllocError,
+  DEFAULT_LAUNCH_CHAIN,
   filterEligibleTiers,
+  getEnabledTierIds,
+  GPU_TIERS,
+  normalizeLaunchChain,
   updateIdleTracker
 } from './allocator'
 import { openOwnPanel } from './open-panel'
+import { createRefreshRunner, resolveColabBin } from './refresh'
 import {
   classifyError,
   computeHealthLevel,
+  deriveKernelUtil,
   mergeSessions,
   parseColabLogMetadata,
+  parseColabUrlOutput,
+  parseNvidiaSmiOutput,
   parseSessionLines,
   parseUsageOutput,
-  shouldRecordSample
+  pruneUsagePoints,
+  shouldRecordUsagePoint,
+  upsertDailyUsage
 } from './parser'
 import type {
   AvailabilityRecord,
   ColabEligibility,
-  ColabSample,
+  ColabSession,
   ColabSettings,
   ColabSnapshot,
-  PendingClaim,
-  WaitlistState
+  DailyUsageRollup,
+  GpuTierId,
+  PriorityTierEntry,
+  UsagePoint,
+  UtilSource
 } from './protocol'
 
 const STORAGE_STATE_KEY = 'colab-monitor:state'
-const STORAGE_HISTORY_KEY = 'colab-monitor:history'
+const STORAGE_USAGE_POINTS_KEY = 'colab-monitor:usage-points'
+const STORAGE_DAILY_USAGE_KEY = 'colab-monitor:daily-usage'
+const STORAGE_LEGACY_HISTORY_KEY = 'colab-monitor:history'
 const STORAGE_AVAIL_KEY = 'colab-monitor:availability'
+const STORAGE_LAUNCH_CHAIN_KEY = 'colab-monitor:launch-chain'
+const STORAGE_SESSION_META_KEY = 'colab-monitor:session-meta'
 const STORAGE_LOW_NOTIFIED_KEY = 'colab-monitor:low-notified'
-const MAX_HISTORY_SAMPLES = 120
-const MAX_AVAILABILITY_RECORDS = 200
 
-const DEFAULT_SETTINGS: ColabSettings = {
+const MAX_AVAILABILITY_RECORDS = 500
+const NVIDIA_SMI_TIMEOUT_MS = 8_000
+const NVIDIA_SMI_ARGS = [
+  'nvidia-smi',
+  '--query-gpu=utilization.gpu,memory.used,memory.total',
+  '--format=csv,noheader,nounits'
+]
+
+export const DEFAULT_SETTINGS: ColabSettings = {
   language: 'auto',
   autoRefresh: true,
   refreshIntervalSec: 300,
   lowBalanceThreshold: 50,
-  planMonthlyCu: 200,
-  billingDay: 0,
   idleAlertMinutes: 15,
-  waitlistIntervalSec: 180,
-  waitlistAutoReleaseMin: 15,
   colabBinPath: ''
 }
 
+interface SessionMeta {
+  startedAt: number
+  cuSpent: number
+}
+
 let pollTimer: ReturnType<typeof setInterval> | null = null
-let waitlistTimer: ReturnType<typeof setTimeout> | null = null
-let autoReleaseTimer: ReturnType<typeof setTimeout> | null = null
 let activeRefresh: Promise<ColabSnapshot> | null = null
 let activeLaunch: Promise<ColabSnapshot> | null = null
+let launchCancelRequested = false
+let activeLaunchChild: ChildProcess | null = null
 let currentState: ColabSnapshot = makeInitialState()
+let sessionMetaByEndpoint: Record<string, SessionMeta> = {}
 let lastLocale = 'en'
 const idleNotifiedEndpoints = new Set<string>()
 const disposables: Array<{ dispose(): void }> = []
 
-function makeInitialState(): ColabSnapshot {
+export function makeInitialState(): ColabSnapshot {
   return {
     status: 'idle',
     balance: null,
     usageRate: null,
     activeAssignments: 0,
     sessions: [],
-    history: [],
+    usagePoints: [],
+    dailyUsage: [],
+    availability: [],
     eligibility: null,
-    earliestObservedAt: null,
+    launchChain: DEFAULT_LAUNCH_CHAIN.map((e) => ({ ...e })),
+    launchStatus: null,
     lastUpdated: null,
     error: null,
     errorKind: 'none',
     colabPath: null,
     refreshing: false,
-    waitlist: null,
-    pendingClaim: null,
-    availability: [],
     idleSinceByEndpoint: {},
     settings: { ...DEFAULT_SETTINGS }
   }
@@ -89,44 +114,13 @@ function effectiveLang(settings: ColabSettings): 'zh-CN' | 'en' {
   return lastLocale.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en'
 }
 
-function isExecutable(filePath: string): boolean {
-  try {
-    accessSync(filePath, constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function resolveColabBin(customPath: string): string | null {
-  const trimmed = customPath.trim()
-  if (trimmed) {
-    const expanded = trimmed.startsWith('~/') ? join(homedir(), trimmed.slice(2)) : trimmed
-    return isExecutable(expanded) ? expanded : null
-  }
-  const home = homedir()
-  const candidates = [
-    join(home, '.local/bin/colab'),
-    join(home, '.local/share/geminidock/colab-mcp/.cli-venv/bin/colab'),
-    '/opt/homebrew/bin/colab',
-    '/usr/local/bin/colab'
-  ]
-  for (const c of candidates) {
-    if (isExecutable(c)) return c
-  }
-  return null
-}
-
-function readLocalLogMetadata(): {
-  eligibility: ColabEligibility | null
-  earliestObservedAt: number | null
-} {
+function readLocalLogMetadata(): { eligibility: ColabEligibility | null } {
   try {
     const logPath = join(homedir(), '.config/colab-cli/colab.log')
     const raw = readFileSync(logPath, 'utf8')
     return parseColabLogMetadata(raw)
   } catch {
-    return { eligibility: null, earliestObservedAt: null }
+    return { eligibility: null }
   }
 }
 
@@ -150,14 +144,16 @@ function buildEnv(): NodeJS.ProcessEnv {
 function execColab(
   binPath: string,
   args: string[],
-  timeoutMs = 20_000
+  timeoutMs = 20_000,
+  onChild?: (child: ChildProcess | null) => void
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       binPath,
       args,
       { env: buildEnv(), timeout: timeoutMs, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
+        onChild?.(null)
         if (error) {
           const detail = (stderr || stdout || error.message || 'Unknown error').trim()
           reject(new Error(detail))
@@ -166,7 +162,51 @@ function execColab(
         resolve({ stdout: stdout ?? '', stderr: stderr ?? '' })
       }
     )
+    onChild?.(child)
   })
+}
+
+async function sampleSessionTelemetry(
+  binPath: string,
+  session: ColabSession
+): Promise<{
+  utilPct: number | null
+  utilSource: UtilSource | null
+  vramUsedGb: number | null
+  vramTotalGb: number | null
+}> {
+  const isGpu =
+    String(session.variant ?? '').toUpperCase().includes('GPU') ||
+    /^(G4|A100|L4|T4|H100|V100|P100)/i.test(session.hardware)
+
+  if (isGpu && !session.isOrphan && session.name) {
+    try {
+      const res = await execColab(
+        binPath,
+        ['ssh', '-s', session.name, '--', ...NVIDIA_SMI_ARGS],
+        NVIDIA_SMI_TIMEOUT_MS
+      )
+      const parsed = parseNvidiaSmiOutput(res.stdout)
+      if (parsed) {
+        return {
+          utilPct: parsed.utilPct,
+          utilSource: 'nvidia-smi',
+          vramUsedGb: parsed.vramUsedGb,
+          vramTotalGb: parsed.vramTotalGb
+        }
+      }
+    } catch {
+      // SSH unavailable / non-CLI runtime / rate-limited — gracefully fall back to kernel state.
+    }
+  }
+
+  const kernelUtil = deriveKernelUtil(session.status)
+  return {
+    utilPct: kernelUtil,
+    utilSource: kernelUtil !== null ? 'kernel-state' : null,
+    vramUsedGb: null,
+    vramTotalGb: null
+  }
 }
 
 async function readSettings(orca: OrcaWorkerApi): Promise<ColabSettings> {
@@ -188,26 +228,10 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ColabSettings> {
         typeof all.lowBalanceThreshold === 'number' && all.lowBalanceThreshold >= 0
           ? all.lowBalanceThreshold
           : DEFAULT_SETTINGS.lowBalanceThreshold,
-      planMonthlyCu:
-        typeof all.planMonthlyCu === 'number' && all.planMonthlyCu >= 0
-          ? Math.floor(all.planMonthlyCu)
-          : DEFAULT_SETTINGS.planMonthlyCu,
-      billingDay:
-        typeof all.billingDay === 'number' && all.billingDay >= 0 && all.billingDay <= 28
-          ? Math.floor(all.billingDay)
-          : DEFAULT_SETTINGS.billingDay,
       idleAlertMinutes:
         typeof all.idleAlertMinutes === 'number' && all.idleAlertMinutes >= 0
           ? Math.floor(all.idleAlertMinutes)
           : DEFAULT_SETTINGS.idleAlertMinutes,
-      waitlistIntervalSec:
-        typeof all.waitlistIntervalSec === 'number' && all.waitlistIntervalSec >= 120
-          ? Math.floor(all.waitlistIntervalSec)
-          : DEFAULT_SETTINGS.waitlistIntervalSec,
-      waitlistAutoReleaseMin:
-        typeof all.waitlistAutoReleaseMin === 'number' && all.waitlistAutoReleaseMin >= 0
-          ? Math.floor(all.waitlistAutoReleaseMin)
-          : DEFAULT_SETTINGS.waitlistAutoReleaseMin,
       colabBinPath:
         typeof all.colabBinPath === 'string' ? all.colabBinPath : DEFAULT_SETTINGS.colabBinPath
     }
@@ -216,22 +240,99 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ColabSettings> {
   }
 }
 
+function migrateLegacyHistory(raw: unknown, nowMs: number): {
+  usagePoints: UsagePoint[]
+  dailyUsage: DailyUsageRollup[]
+} {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { usagePoints: [], dailyUsage: [] }
+  }
+  const sorted = raw
+    .filter(
+      (item): item is { at: number; balance: number; usageRate: number; activeAssignments: number } =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as { at?: unknown }).at === 'number' &&
+        typeof (item as { balance?: unknown }).balance === 'number' &&
+        typeof (item as { usageRate?: unknown }).usageRate === 'number'
+    )
+    .sort((a, b) => a.at - b.at)
+
+  const usagePoints: UsagePoint[] = []
+  let dailyUsage: DailyUsageRollup[] = []
+
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i]
+    const prev = i > 0 ? sorted[i - 1] : null
+    const deltaCu =
+      prev && cur.balance < prev.balance ? Number((prev.balance - cur.balance).toFixed(4)) : 0
+    const point: UsagePoint = {
+      at: cur.at,
+      deltaCu,
+      usageRate: cur.usageRate,
+      balance: cur.balance,
+      utilPct: deltaCu > 0 ? (cur.usageRate > 0 ? 100 : 0) : null,
+      utilSource: deltaCu > 0 ? 'kernel-state' : null,
+      hardware: null
+    }
+    usagePoints.push(point)
+    dailyUsage = upsertDailyUsage(dailyUsage, point, nowMs)
+  }
+
+  return {
+    usagePoints: pruneUsagePoints(usagePoints, nowMs),
+    dailyUsage
+  }
+}
+
 async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
   const settings = await readSettings(orca)
-  const storedHistory = await orca.storage.get(STORAGE_HISTORY_KEY)
-  const storedAvail = await orca.storage.get(STORAGE_AVAIL_KEY)
-  const storedState = await orca.storage.get(STORAGE_STATE_KEY)
-  const history: ColabSample[] = Array.isArray(storedHistory)
-    ? (storedHistory as unknown[]).filter(
-        (item): item is ColabSample =>
+  const now = Date.now()
+
+  const [
+    storedPoints,
+    storedDaily,
+    storedAvail,
+    storedChain,
+    storedSessionMeta,
+    storedState
+  ] = await Promise.all([
+    orca.storage.get(STORAGE_USAGE_POINTS_KEY),
+    orca.storage.get(STORAGE_DAILY_USAGE_KEY),
+    orca.storage.get(STORAGE_AVAIL_KEY),
+    orca.storage.get(STORAGE_LAUNCH_CHAIN_KEY),
+    orca.storage.get(STORAGE_SESSION_META_KEY),
+    orca.storage.get(STORAGE_STATE_KEY)
+  ])
+
+  let usagePoints: UsagePoint[] = Array.isArray(storedPoints)
+    ? (storedPoints as unknown[]).filter(
+        (item): item is UsagePoint =>
           typeof item === 'object' &&
           item !== null &&
-          typeof (item as ColabSample).at === 'number' &&
-          typeof (item as ColabSample).balance === 'number' &&
-          typeof (item as ColabSample).usageRate === 'number' &&
-          typeof (item as ColabSample).activeAssignments === 'number'
+          typeof (item as UsagePoint).at === 'number' &&
+          typeof (item as UsagePoint).deltaCu === 'number' &&
+          typeof (item as UsagePoint).balance === 'number'
       )
     : []
+
+  let dailyUsage: DailyUsageRollup[] = Array.isArray(storedDaily)
+    ? (storedDaily as unknown[]).filter(
+        (item): item is DailyUsageRollup =>
+          typeof item === 'object' &&
+          item !== null &&
+          typeof (item as DailyUsageRollup).date === 'string' &&
+          typeof (item as DailyUsageRollup).ts === 'number' &&
+          typeof (item as DailyUsageRollup).deltaCu === 'number'
+      )
+    : []
+
+  if (usagePoints.length === 0 && dailyUsage.length === 0) {
+    const legacy = await orca.storage.get(STORAGE_LEGACY_HISTORY_KEY)
+    const migrated = migrateLegacyHistory(legacy, now)
+    usagePoints = migrated.usagePoints
+    dailyUsage = migrated.dailyUsage
+  }
 
   const availability: AvailabilityRecord[] = Array.isArray(storedAvail)
     ? (storedAvail as unknown[]).filter(
@@ -245,6 +346,27 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
       )
     : []
 
+  const launchChain = normalizeLaunchChain(
+    Array.isArray(storedChain) ? (storedChain as Partial<PriorityTierEntry>[]) : undefined
+  )
+
+  if (storedSessionMeta && typeof storedSessionMeta === 'object') {
+    sessionMetaByEndpoint = {}
+    for (const [ep, val] of Object.entries(storedSessionMeta as Record<string, unknown>)) {
+      if (
+        val &&
+        typeof val === 'object' &&
+        typeof (val as SessionMeta).startedAt === 'number' &&
+        typeof (val as SessionMeta).cuSpent === 'number'
+      ) {
+        sessionMetaByEndpoint[ep] = {
+          startedAt: (val as SessionMeta).startedAt,
+          cuSpent: (val as SessionMeta).cuSpent
+        }
+      }
+    }
+  }
+
   const logMeta = readLocalLogMetadata()
 
   if (storedState && typeof storedState === 'object') {
@@ -253,11 +375,11 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
       ...makeInitialState(),
       ...s,
       eligibility: logMeta.eligibility ?? s.eligibility ?? null,
-      earliestObservedAt: logMeta.earliestObservedAt ?? s.earliestObservedAt ?? null,
-      history,
+      usagePoints: pruneUsagePoints(usagePoints, now),
+      dailyUsage,
       availability,
-      waitlist: null,
-      pendingClaim: null,
+      launchChain,
+      launchStatus: null,
       settings,
       refreshing: false
     }
@@ -265,9 +387,10 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
     currentState = {
       ...makeInitialState(),
       eligibility: logMeta.eligibility,
-      earliestObservedAt: logMeta.earliestObservedAt,
-      history,
+      usagePoints: pruneUsagePoints(usagePoints, now),
+      dailyUsage,
       availability,
+      launchChain,
       settings
     }
   }
@@ -277,14 +400,22 @@ async function persistAndBroadcast(orca: OrcaWorkerApi, state: ColabSnapshot): P
   currentState = state
   try {
     const {
-      history: _omitHistory,
+      usagePoints: _omitPoints,
+      dailyUsage: _omitDaily,
       availability: _omitAvail,
+      launchChain: _omitChain,
       refreshing: _omitRefreshing,
+      launchStatus: _omitLaunchStatus,
       ...meta
     } = state
-    await orca.storage.set(STORAGE_STATE_KEY, meta as unknown as Record<string, never>)
-    await orca.storage.set(STORAGE_HISTORY_KEY, state.history as unknown as never[])
-    await orca.storage.set(STORAGE_AVAIL_KEY, state.availability as unknown as never[])
+    await Promise.all([
+      orca.storage.set(STORAGE_STATE_KEY, meta as unknown as Record<string, never>),
+      orca.storage.set(STORAGE_USAGE_POINTS_KEY, state.usagePoints as unknown as never[]),
+      orca.storage.set(STORAGE_DAILY_USAGE_KEY, state.dailyUsage as unknown as never[]),
+      orca.storage.set(STORAGE_AVAIL_KEY, state.availability as unknown as never[]),
+      orca.storage.set(STORAGE_LAUNCH_CHAIN_KEY, state.launchChain as unknown as never[]),
+      orca.storage.set(STORAGE_SESSION_META_KEY, sessionMetaByEndpoint as unknown as Record<string, never>)
+    ])
   } catch (err) {
     orca.log(`storage write failed: ${String(err)}`)
   }
@@ -296,31 +427,15 @@ async function updateStatusBar(orca: OrcaWorkerApi, state: ColabSnapshot): Promi
   const zh = effectiveLang(state.settings) === 'zh-CN'
   const clip = (s: string) => (s.length > 240 ? `${s.slice(0, 237)}...` : s)
   try {
-    if (state.pendingClaim) {
+    if (state.launchStatus?.active) {
+      const tier = state.launchStatus.tryingTier ?? state.launchStatus.tiers[0] ?? 'GPU'
       await orca.host.call('statusBar.update', {
         id: 'colab-usage',
-        text: `Colab ${state.pendingClaim.hardware} Ready`,
-        icon: 'rocket',
-        tone: 'warning',
-        tooltip: clip(
-          zh
-            ? `候补已抢到 ${state.pendingClaim.hardware} (${state.pendingClaim.sessionName})！点击打开面板认领，未认领将自动释放`
-            : `Waitlist acquired ${state.pendingClaim.hardware} (${state.pendingClaim.sessionName})! Click to claim`
-        )
-      })
-      return
-    }
-    if (state.waitlist?.active) {
-      const w = state.waitlist
-      await orca.host.call('statusBar.update', {
-        id: 'colab-usage',
-        text: `Colab Wait ${w.attempt}/${w.maxAttempts}`,
+        text: `Colab ${tier}…`,
         icon: 'refresh',
         tone: 'accent',
         tooltip: clip(
-          zh
-            ? `GPU 候补排队中 (${w.tiers.join(' → ')})，第 ${w.attempt}/${w.maxAttempts} 次`
-            : `Waitlist active (${w.tiers.join(' → ')}), attempt ${w.attempt}/${w.maxAttempts}`
+          zh ? `正在尝试启动 ${tier} 实例…` : `Attempting to launch ${tier} runtime…`
         )
       })
       return
@@ -364,8 +479,8 @@ async function updateStatusBar(orca: OrcaWorkerApi, state: ColabSnapshot): Promi
         tone: level === 'critical' ? 'danger' : 'warning',
         tooltip: clip(
           zh
-            ? `计费中：${state.activeAssignments} 个活跃实例，${rate.toFixed(2)} CU/hr，余额 ${state.balance.toFixed(2)} CU（点击打开）`
-            : `Burning: ${state.activeAssignments} active, ${rate.toFixed(2)} CU/hr, ${state.balance.toFixed(2)} CU left (click to open)`
+            ? `计费中：${state.activeAssignments} 个活跃实例，${rate.toFixed(2)} CU/hr，余额 ${state.balance.toFixed(2)} CU`
+            : `Active: ${state.activeAssignments} runtime(s), ${rate.toFixed(2)} CU/hr, ${state.balance.toFixed(2)} CU left`
         )
       })
       return
@@ -375,11 +490,11 @@ async function updateStatusBar(orca: OrcaWorkerApi, state: ColabSnapshot): Promi
       id: 'colab-usage',
       text: `Colab ${balText} CU`,
       icon: 'gauge',
-      tone: low ? 'danger' : level === 'strained' ? 'warning' : 'success',
+      tone: low ? 'danger' : 'success',
       tooltip: clip(
         zh
-          ? `空闲：余额 ${state.balance.toFixed(2)} CU，活跃实例 0（点击打开）`
-          : `Idle: ${state.balance.toFixed(2)} CU left, 0 active sessions (click to open)`
+          ? `空闲：余额 ${state.balance.toFixed(2)} CU，活跃实例 0`
+          : `Idle: ${state.balance.toFixed(2)} CU left, 0 active runtimes`
       )
     })
   } catch (err) {
@@ -416,7 +531,7 @@ async function maybeNotifyLowBalance(
 
 async function checkIdleAlerts(
   orca: OrcaWorkerApi,
-  sessions: readonly ColabSnapshot['sessions'][number][],
+  sessions: readonly ColabSession[],
   idleSinceByEndpoint: Record<string, number>,
   settings: ColabSettings,
   nowMs: number
@@ -449,179 +564,180 @@ async function checkIdleAlerts(
   }
 }
 
+async function executeRefresh(orca: OrcaWorkerApi, silent: boolean): Promise<ColabSnapshot> {
+  const settings = await readSettings(orca)
+  const zh = effectiveLang(settings) === 'zh-CN'
+  if (!silent) {
+    currentState = { ...currentState, refreshing: true, settings }
+    orca.panels.post('colab.state', currentState)
+  }
+
+  const binPath = resolveColabBin(settings.colabBinPath)
+  if (!binPath) {
+    const next: ColabSnapshot = {
+      ...currentState,
+      status: 'error',
+      error: settings.colabBinPath
+        ? zh
+          ? `未找到可执行文件：${settings.colabBinPath}`
+          : `Executable not found: ${settings.colabBinPath}`
+        : zh
+          ? '未检测到 colab CLI，请安装 google-colab-cli'
+          : 'colab CLI not found — install google-colab-cli',
+      errorKind: 'missing_cli',
+      colabPath: null,
+      refreshing: false,
+      settings
+    }
+    await persistAndBroadcast(orca, next)
+    return next
+  }
+
+  try {
+    const usageRes = await execColab(binPath, ['usage'])
+    const usage = parseUsageOutput(usageRes.stdout)
+    if (!usage) {
+      throw new Error(`Unexpected colab usage output: ${usageRes.stdout.slice(0, 180)}`)
+    }
+
+    const [sessionsRes, statusRes] = await Promise.allSettled([
+      execColab(binPath, ['sessions']),
+      execColab(binPath, ['status'])
+    ])
+
+    const serverSessions =
+      sessionsRes.status === 'fulfilled' ? parseSessionLines(sessionsRes.value.stdout) : []
+    const localStatus =
+      statusRes.status === 'fulfilled' ? parseSessionLines(statusRes.value.stdout) : []
+    const rawSessions = mergeSessions(serverSessions, localStatus)
+    const logMeta = readLocalLogMetadata()
+
+    const now = Date.now()
+    const prevBalance = currentState.balance
+    const deltaCu =
+      prevBalance !== null && usage.balance < prevBalance
+        ? Number((prevBalance - usage.balance).toFixed(4))
+        : 0
+
+    // Sample GPU telemetry (nvidia-smi via SSH -> kernel-state fallback) only when active sessions exist
+    const telemetryResults = await Promise.all(
+      rawSessions.map((s) => sampleSessionTelemetry(binPath, s))
+    )
+
+    // Update per-session start time & cumulative CU spent
+    const nextMeta: Record<string, SessionMeta> = {}
+    const perSessionDelta = rawSessions.length > 0 ? deltaCu / rawSessions.length : 0
+
+    const sessions: ColabSession[] = rawSessions.map((s, idx) => {
+      const tel = telemetryResults[idx]
+      const prev = sessionMetaByEndpoint[s.endpoint]
+      const meta: SessionMeta = {
+        startedAt: prev?.startedAt ?? now,
+        cuSpent: Number(((prev?.cuSpent ?? 0) + perSessionDelta).toFixed(4))
+      }
+      nextMeta[s.endpoint] = meta
+      return {
+        ...s,
+        utilPct: tel.utilPct,
+        utilSource: tel.utilSource,
+        vramUsedGb: tel.vramUsedGb,
+        vramTotalGb: tel.vramTotalGb,
+        startedAt: meta.startedAt,
+        sessionCuSpent: meta.cuSpent
+      }
+    })
+    sessionMetaByEndpoint = nextMeta
+
+    // Aggregate primary utilization & hardware for this polling point
+    const activeWithUtil = sessions.filter((s) => typeof s.utilPct === 'number')
+    const pointUtilPct =
+      activeWithUtil.length > 0
+        ? Math.round(
+            activeWithUtil.reduce((sum, s) => sum + (s.utilPct ?? 0), 0) / activeWithUtil.length
+          )
+        : null
+    const pointUtilSource: UtilSource | null =
+      activeWithUtil.some((s) => s.utilSource === 'nvidia-smi')
+        ? 'nvidia-smi'
+        : activeWithUtil.length > 0
+          ? 'kernel-state'
+          : null
+    const pointHardware = sessions[0]?.hardware ?? null
+
+    const point: UsagePoint = {
+      at: now,
+      deltaCu,
+      usageRate: usage.usageRate,
+      balance: usage.balance,
+      utilPct: pointUtilPct,
+      utilSource: pointUtilSource,
+      hardware: pointHardware
+    }
+
+    const prevPoints = currentState.usagePoints
+    const usagePoints = shouldRecordUsagePoint(prevPoints, point)
+      ? pruneUsagePoints([...prevPoints, point], now)
+      : pruneUsagePoints(prevPoints, now)
+    const dailyUsage = upsertDailyUsage(currentState.dailyUsage, point, now)
+
+    const idleSinceByEndpoint = updateIdleTracker(currentState.idleSinceByEndpoint, sessions, now)
+
+    const next: ColabSnapshot = {
+      ...currentState,
+      status: 'ok',
+      balance: usage.balance,
+      usageRate: usage.usageRate,
+      activeAssignments: usage.activeAssignments,
+      sessions,
+      usagePoints,
+      dailyUsage,
+      eligibility: logMeta.eligibility ?? currentState.eligibility,
+      lastUpdated: now,
+      error: null,
+      errorKind: 'none',
+      colabPath: binPath,
+      refreshing: false,
+      idleSinceByEndpoint,
+      settings
+    }
+
+    await maybeNotifyLowBalance(orca, usage.balance, settings.lowBalanceThreshold, settings)
+    await checkIdleAlerts(orca, sessions, idleSinceByEndpoint, settings, now)
+    await persistAndBroadcast(orca, next)
+    return next
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    const kind = classifyError(msg)
+    orca.log(`refresh failed (${kind}): ${msg}`)
+    const next: ColabSnapshot = {
+      ...currentState,
+      status: 'error',
+      error: msg.slice(0, 320),
+      errorKind: kind,
+      colabPath: binPath,
+      refreshing: false,
+      settings
+    }
+    await persistAndBroadcast(orca, next)
+    return next
+  }
+}
+
 async function runRefresh(orca: OrcaWorkerApi, silent = false): Promise<ColabSnapshot> {
   if (activeRefresh) return activeRefresh
 
   const task = (async (): Promise<ColabSnapshot> => {
-    const settings = await readSettings(orca)
-    const zh = effectiveLang(settings) === 'zh-CN'
-    if (!silent) {
-      currentState = { ...currentState, refreshing: true, settings }
-      orca.panels.post('colab.state', currentState)
-    }
-
-    const binPath = resolveColabBin(settings.colabBinPath)
-    if (!binPath) {
-      const next: ColabSnapshot = {
-        ...currentState,
-        status: 'error',
-        error: settings.colabBinPath
-          ? zh
-            ? `未找到可执行文件：${settings.colabBinPath}`
-            : `Executable not found: ${settings.colabBinPath}`
-          : zh
-            ? '未找到 colab CLI，请先安装 google-colab-cli'
-            : 'colab CLI not found — install google-colab-cli first',
-        errorKind: 'missing_cli',
-        colabPath: null,
-        refreshing: false,
-        settings
-      }
-      await persistAndBroadcast(orca, next)
-      return next
-    }
-
     try {
-      const usageRes = await execColab(binPath, ['usage'])
-      const usage = parseUsageOutput(usageRes.stdout)
-      if (!usage) {
-        throw new Error(`Unexpected colab usage output: ${usageRes.stdout.slice(0, 180)}`)
-      }
-
-      const [sessionsRes, statusRes] = await Promise.allSettled([
-        execColab(binPath, ['sessions']),
-        execColab(binPath, ['status'])
-      ])
-
-      const serverSessions =
-        sessionsRes.status === 'fulfilled' ? parseSessionLines(sessionsRes.value.stdout) : []
-      const localStatus =
-        statusRes.status === 'fulfilled' ? parseSessionLines(statusRes.value.stdout) : []
-      const sessions = mergeSessions(serverSessions, localStatus)
-      const logMeta = readLocalLogMetadata()
-
-      const now = Date.now()
-      const idleSinceByEndpoint = updateIdleTracker(currentState.idleSinceByEndpoint, sessions, now)
-
-      let pendingClaim = currentState.pendingClaim
-      if (pendingClaim) {
-        const matched = sessions.find((s) => s.endpoint === pendingClaim?.endpoint)
-        if (!matched || String(matched.status ?? '').toUpperCase().startsWith('BUSY')) {
-          pendingClaim = null
-          clearAutoReleaseTimer()
-        }
-      }
-
-      const sample: ColabSample = {
-        at: now,
-        balance: usage.balance,
-        usageRate: usage.usageRate,
-        activeAssignments: usage.activeAssignments
-      }
-      const prevHistory = currentState.history
-      const history = shouldRecordSample(prevHistory, sample)
-        ? [...prevHistory, sample].slice(-MAX_HISTORY_SAMPLES)
-        : prevHistory
-
-      const next: ColabSnapshot = {
-        ...currentState,
-        status: 'ok',
-        balance: usage.balance,
-        usageRate: usage.usageRate,
-        activeAssignments: usage.activeAssignments,
-        sessions,
-        history,
-        eligibility: logMeta.eligibility ?? currentState.eligibility,
-        earliestObservedAt: logMeta.earliestObservedAt ?? currentState.earliestObservedAt,
-        lastUpdated: now,
-        error: null,
-        errorKind: 'none',
-        colabPath: binPath,
-        refreshing: false,
-        pendingClaim,
-        idleSinceByEndpoint,
-        settings
-      }
-
-      await maybeNotifyLowBalance(orca, usage.balance, settings.lowBalanceThreshold, settings)
-      await checkIdleAlerts(orca, sessions, idleSinceByEndpoint, settings, now)
-      await persistAndBroadcast(orca, next)
-      return next
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      const kind = classifyError(msg)
-      orca.log(`refresh failed (${kind}): ${msg}`)
-      const next: ColabSnapshot = {
-        ...currentState,
-        status: 'error',
-        error: msg.slice(0, 320),
-        errorKind: kind,
-        colabPath: binPath,
-        refreshing: false,
-        settings
-      }
-      await persistAndBroadcast(orca, next)
-      return next
+      return await executeRefresh(orca, silent)
     } finally {
-      activeRefresh = null
+      if (activeRefresh === task) {
+        activeRefresh = null
+      }
     }
   })()
 
   activeRefresh = task
   return task
-}
-
-function clearWaitlistTimer(): void {
-  if (waitlistTimer) {
-    clearTimeout(waitlistTimer)
-    waitlistTimer = null
-  }
-}
-
-function clearAutoReleaseTimer(): void {
-  if (autoReleaseTimer) {
-    clearTimeout(autoReleaseTimer)
-    autoReleaseTimer = null
-  }
-}
-
-function scheduleAutoRelease(orca: OrcaWorkerApi, claim: PendingClaim): void {
-  clearAutoReleaseTimer()
-  const delayMs = Math.max(60_000, claim.autoReleaseAt - Date.now())
-  autoReleaseTimer = setTimeout(() => {
-    void (async () => {
-      autoReleaseTimer = null
-      if (!currentState.pendingClaim || currentState.pendingClaim.endpoint !== claim.endpoint) return
-      const fresh = await runRefresh(orca, true)
-      const matched = fresh.sessions.find((s) => s.endpoint === claim.endpoint)
-      if (!matched) {
-        await persistAndBroadcast(orca, { ...fresh, pendingClaim: null })
-        return
-      }
-      if (String(matched.status ?? '').toUpperCase().startsWith('BUSY')) {
-        await persistAndBroadcast(orca, { ...fresh, pendingClaim: null })
-        return
-      }
-      const binPath = resolveColabBin(fresh.settings.colabBinPath)
-      if (binPath) {
-        try {
-          await execColab(binPath, ['stop', '-s', claim.sessionName], 30_000)
-          const zh = effectiveLang(fresh.settings) === 'zh-CN'
-          await orca.host.call('notifications.show', {
-            title: zh ? '已自动释放未认领实例' : 'Auto-Released Unclaimed GPU',
-            body: zh
-              ? `${claim.sessionName} (${claim.hardware}) 长时间未认领且处于闲置状态，已自动停止以节省 CU。`
-              : `${claim.sessionName} (${claim.hardware}) stayed unclaimed and idle, so it was stopped to save CU.`,
-            tone: 'neutral'
-          })
-        } catch (err) {
-          orca.log(`auto-release stop failed: ${String(err)}`)
-        }
-      }
-      currentState = { ...currentState, pendingClaim: null }
-      await runRefresh(orca, true)
-    })()
-  }, delayMs)
 }
 
 function appendAvailability(
@@ -634,273 +750,173 @@ function appendAvailability(
   return [...records, { at: now, hour, tier, outcome }].slice(-MAX_AVAILABILITY_RECORDS)
 }
 
-async function attemptLadderOnce(
-  orca: OrcaWorkerApi,
-  requestedTiers: readonly string[],
-  sessionName: string,
-  isWaitlist: boolean,
-  attemptNum: number,
-  maxAttempts: number,
-  intervalSec: number
-): Promise<{ acquired: boolean; fatalAuth: boolean; summary: string }> {
-  const settings = await readSettings(orca)
-  const zh = effectiveLang(settings) === 'zh-CN'
-  const binPath = resolveColabBin(settings.colabBinPath)
-  if (!binPath) {
-    return {
-      acquired: false,
-      fatalAuth: true,
-      summary: zh ? '未找到 colab CLI' : 'colab CLI not found'
-    }
-  }
-
-  const eligible = filterEligibleTiers(requestedTiers, currentState.eligibility?.ineligibleGpus ?? [])
-  if (eligible.length === 0) {
-    return {
-      acquired: false,
-      fatalAuth: true,
-      summary: zh ? '所选显卡均未授权' : 'No eligible GPUs in selection'
-    }
-  }
-
-  const before = await runRefresh(orca, true)
-  const beforeEndpoints = new Set(before.sessions.map((s) => s.endpoint))
-  let availability = currentState.availability
-  let lastSummary = zh ? '当前暂无可用容量' : 'No capacity available right now'
-
-  for (const tier of eligible) {
-    if (isWaitlist && !currentState.waitlist?.active) {
-      return { acquired: false, fatalAuth: false, summary: zh ? '已取消候补' : 'Waitlist cancelled' }
-    }
-
-    currentState = {
-      ...currentState,
-      refreshing: true,
-      waitlist: currentState.waitlist
-        ? { ...currentState.waitlist, tryingTier: tier.id, attempt: attemptNum }
-        : null
-    }
-    orca.panels.post('colab.state', currentState)
-
-    try {
-      await execColab(binPath, ['new', '-s', sessionName, ...tier.args], 45_000)
-      availability = appendAvailability(availability, tier.id, 'ok')
-      currentState = { ...currentState, availability, waitlist: null, refreshing: false }
-      const fresh = await runRefresh(orca, true)
-      const created =
-        fresh.sessions.find((s) => !beforeEndpoints.has(s.endpoint)) ??
-        fresh.sessions.find((s) => s.name === sessionName)
-
-      if (isWaitlist && created && settings.waitlistAutoReleaseMin > 0) {
-        const now = Date.now()
-        const claim: PendingClaim = {
-          sessionName: created.name,
-          endpoint: created.endpoint,
-          hardware: created.hardware,
-          acquiredAt: now,
-          autoReleaseAt: now + settings.waitlistAutoReleaseMin * 60_000
-        }
-        await persistAndBroadcast(orca, { ...fresh, pendingClaim: claim, waitlist: null })
-        scheduleAutoRelease(orca, claim)
-      } else {
-        await persistAndBroadcast(orca, { ...fresh, waitlist: null })
-      }
-
-      try {
-        await orca.host.call('notifications.show', {
-          title: zh ? `已抢到 ${tier.label}！` : `${tier.label} Ready!`,
-          body: zh
-            ? `会话 ${created?.name ?? sessionName} 已就绪，可点击面板直接打开或停止。`
-            : `Runtime ${created?.name ?? sessionName} is running. Open or stop it from Colab Monitor.`,
-          tone: 'success'
-        })
-      } catch (err) {
-        orca.log(`ready notification skipped: ${String(err)}`)
-      }
-
-      return {
-        acquired: true,
-        fatalAuth: false,
-        summary: zh ? `已启动 ${tier.label}` : `Launched ${tier.label}`
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      const kind = classifyAllocError(msg)
-
-      if (kind === 'auth') {
-        availability = appendAvailability(availability, tier.id, 'error')
-        currentState = { ...currentState, availability, refreshing: false }
-        return {
-          acquired: false,
-          fatalAuth: true,
-          summary: zh ? 'OAuth 授权失效，请先运行 colab whoami' : 'OAuth expired — run colab whoami'
-        }
-      }
-
-      if (kind === 'timeout') {
-        // Check if backend actually created the VM before trying next tier
-        const afterTimeout = await runRefresh(orca, true)
-        const leaked = afterTimeout.sessions.find((s) => !beforeEndpoints.has(s.endpoint))
-        if (leaked) {
-          availability = appendAvailability(availability, tier.id, 'ok')
-          await persistAndBroadcast(orca, { ...afterTimeout, availability, waitlist: null })
-          return {
-            acquired: true,
-            fatalAuth: false,
-            summary: zh ? `已启动 ${leaked.hardware}` : `Launched ${leaked.hardware}`
-          }
-        }
-        availability = appendAvailability(availability, tier.id, 'capacity')
-        lastSummary = zh ? `${tier.label} 分配超时，已跳过` : `${tier.label} timed out`
-        continue
-      }
-
-      if (kind === 'entitlement') {
-        availability = appendAvailability(availability, tier.id, 'entitlement')
-        lastSummary = zh ? `${tier.label} 未授权` : `${tier.label} not entitled`
-        continue
-      }
-
-      if (kind === 'capacity') {
-        availability = appendAvailability(availability, tier.id, 'capacity')
-        lastSummary = zh ? `${tier.label} 暂无余量` : `${tier.label} at capacity`
-        continue
-      }
-
-      availability = appendAvailability(availability, tier.id, 'error')
-      lastSummary = msg.slice(0, 140)
-    }
-  }
-
-  const nextWaitlist: WaitlistState | null = isWaitlist
-    ? {
-        active: attemptNum < maxAttempts,
-        tiers: [...requestedTiers],
-        sessionName,
-        attempt: attemptNum,
-        maxAttempts,
-        intervalSec,
-        nextRetryAt: attemptNum < maxAttempts ? Date.now() + intervalSec * 1000 : null,
-        lastAttemptAt: Date.now(),
-        lastMessage: lastSummary,
-        tryingTier: null
-      }
-    : null
-
-  await persistAndBroadcast(orca, {
-    ...currentState,
-    availability,
-    waitlist: nextWaitlist,
-    refreshing: false
-  })
-
-  return { acquired: false, fatalAuth: false, summary: lastSummary }
-}
-
-function scheduleWaitlistRetry(orca: OrcaWorkerApi): void {
-  clearWaitlistTimer()
-  const w = currentState.waitlist
-  if (!w || !w.active || !w.nextRetryAt) return
-  const delay = Math.max(5_000, w.nextRetryAt - Date.now())
-  waitlistTimer = setTimeout(() => {
-    void (async () => {
-      waitlistTimer = null
-      const cur = currentState.waitlist
-      if (!cur || !cur.active) return
-      const nextAttempt = cur.attempt + 1
-      const res = await attemptLadderOnce(
-        orca,
-        cur.tiers,
-        cur.sessionName,
-        true,
-        nextAttempt,
-        cur.maxAttempts,
-        cur.intervalSec
-      )
-      if (!res.acquired && !res.fatalAuth && currentState.waitlist?.active) {
-        scheduleWaitlistRetry(orca)
-      } else if (res.fatalAuth && currentState.waitlist) {
-        await persistAndBroadcast(orca, {
-          ...currentState,
-          waitlist: { ...currentState.waitlist, active: false, nextRetryAt: null, lastMessage: res.summary }
-        })
-      }
-    })()
-  }, delay)
-}
-
 async function handleLaunch(
   orca: OrcaWorkerApi,
   input: {
-    tiers: string[]
+    tiers?: GpuTierId[]
+    mode?: 'single' | 'ladder'
     sessionName?: string
-    mode: 'once' | 'waitlist'
-    intervalSec?: number
-    maxAttempts?: number
   }
 ): Promise<ColabSnapshot> {
   if (activeLaunch) return activeLaunch
 
   const task = (async (): Promise<ColabSnapshot> => {
-    clearWaitlistTimer()
+    launchCancelRequested = false
     const settings = await readSettings(orca)
+    const zh = effectiveLang(settings) === 'zh-CN'
+    const binPath = resolveColabBin(settings.colabBinPath)
+    if (!binPath) {
+      return runRefresh(orca, false)
+    }
+
+    const mode = input.mode ?? (input.tiers && input.tiers.length === 1 ? 'single' : 'ladder')
+    const requestedTiers: GpuTierId[] =
+      input.tiers && input.tiers.length > 0
+        ? input.tiers
+        : getEnabledTierIds(currentState.launchChain, currentState.eligibility?.ineligibleGpus ?? [])
+
+    const eligible = filterEligibleTiers(
+      requestedTiers,
+      currentState.eligibility?.ineligibleGpus ?? []
+    )
+    if (eligible.length === 0) {
+      const next: ColabSnapshot = {
+        ...currentState,
+        launchStatus: null,
+        error: zh ? '所选显卡均不可用或未授权' : 'No eligible GPUs available in selection',
+        status: 'error',
+        errorKind: 'command'
+      }
+      await persistAndBroadcast(orca, next)
+      return next
+    }
+
     const sessionName =
       input.sessionName?.trim() ||
       `gpu-${new Date().toISOString().slice(11, 19).replaceAll(':', '')}`
-    const policy = clampWaitlistPolicy(
-      input.intervalSec ?? settings.waitlistIntervalSec,
-      input.maxAttempts ?? 12
-    )
-    const isWaitlist = input.mode === 'waitlist'
 
-    if (isWaitlist) {
+    const before = await runRefresh(orca, true)
+    const beforeEndpoints = new Set(before.sessions.map((s) => s.endpoint))
+    let availability = currentState.availability
+    const startedAt = Date.now()
+
+    for (const tier of eligible) {
+      if (launchCancelRequested) break
+
       currentState = {
         ...currentState,
-        waitlist: {
+        launchStatus: {
           active: true,
-          tiers: [...input.tiers],
-          sessionName,
-          attempt: 1,
-          maxAttempts: policy.maxAttempts,
-          intervalSec: policy.intervalSec,
-          nextRetryAt: null,
-          lastAttemptAt: Date.now(),
-          lastMessage: null,
-          tryingTier: input.tiers[0] ?? null
+          mode,
+          tiers: eligible.map((t) => t.id),
+          tryingTier: tier.id,
+          startedAt,
+          message: zh ? `正在尝试 ${tier.label}…` : `Trying ${tier.label}…`
         }
       }
-      await persistAndBroadcast(orca, currentState)
+      orca.panels.post('colab.state', currentState)
+      await updateStatusBar(orca, currentState)
+
+      try {
+        await execColab(binPath, ['new', '-s', sessionName, ...tier.args], 45_000, (child) => {
+          activeLaunchChild = child
+        })
+
+        availability = appendAvailability(availability, tier.id, 'ok')
+        currentState = { ...currentState, availability, launchStatus: null }
+        const fresh = await runRefresh(orca, true)
+        const created =
+          fresh.sessions.find((s) => !beforeEndpoints.has(s.endpoint)) ??
+          fresh.sessions.find((s) => s.name === sessionName)
+
+        try {
+          await orca.host.call('notifications.show', {
+            title: zh ? `已启动 ${tier.label}` : `${tier.label} Ready`,
+            body: zh
+              ? `实例 ${created?.name ?? sessionName} 已就绪。`
+              : `Runtime ${created?.name ?? sessionName} is running.`,
+            tone: 'success'
+          })
+        } catch (err) {
+          orca.log(`ready notification skipped: ${String(err)}`)
+        }
+
+        await persistAndBroadcast(orca, { ...fresh, availability, launchStatus: null })
+        return currentState
+      } catch (err) {
+        if (launchCancelRequested) break
+
+        const msg = err instanceof Error ? err.message : String(err)
+        const kind = classifyAllocError(msg)
+
+        if (kind === 'auth') {
+          availability = appendAvailability(availability, tier.id, 'error')
+          const next: ColabSnapshot = {
+            ...currentState,
+            availability,
+            launchStatus: null,
+            status: 'error',
+            errorKind: 'auth',
+            error: zh ? 'OAuth 授权已失效，请运行 colab whoami' : 'OAuth expired — run colab whoami'
+          }
+          await persistAndBroadcast(orca, next)
+          return next
+        }
+
+        if (kind === 'timeout') {
+          const afterTimeout = await runRefresh(orca, true)
+          const leaked = afterTimeout.sessions.find((s) => !beforeEndpoints.has(s.endpoint))
+          if (leaked) {
+            availability = appendAvailability(availability, tier.id, 'ok')
+            await persistAndBroadcast(orca, { ...afterTimeout, availability, launchStatus: null })
+            return currentState
+          }
+          availability = appendAvailability(availability, tier.id, 'capacity')
+          continue
+        }
+
+        if (kind === 'entitlement') {
+          availability = appendAvailability(availability, tier.id, 'entitlement')
+          continue
+        }
+
+        if (kind === 'capacity') {
+          availability = appendAvailability(availability, tier.id, 'capacity')
+          continue
+        }
+
+        availability = appendAvailability(availability, tier.id, 'error')
+      }
     }
 
-    const res = await attemptLadderOnce(
-      orca,
-      input.tiers,
-      sessionName,
-      isWaitlist,
-      1,
-      policy.maxAttempts,
-      policy.intervalSec
-    )
-
-    if (isWaitlist && !res.acquired && !res.fatalAuth && currentState.waitlist?.active) {
-      scheduleWaitlistRetry(orca)
-    } else if (res.fatalAuth) {
-      await persistAndBroadcast(orca, {
-        ...currentState,
-        waitlist: null,
-        error: res.summary,
-        status: 'error',
-        errorKind: classifyError(res.summary)
-      })
+    const cancelled = launchCancelRequested
+    launchCancelRequested = false
+    const next: ColabSnapshot = {
+      ...currentState,
+      availability,
+      launchStatus: cancelled
+        ? null
+        : {
+            active: false,
+            mode,
+            tiers: eligible.map((t) => t.id),
+            tryingTier: null,
+            startedAt,
+            message: zh ? '当前所选型号暂无可用余量' : 'No GPU capacity available right now'
+          }
     }
-    return currentState
+    await persistAndBroadcast(orca, next)
+    return next
   })()
 
   activeLaunch = task
   try {
     return await task
   } finally {
-    activeLaunch = null
+    if (activeLaunch === task) {
+      activeLaunch = null
+    }
+    activeLaunchChild = null
   }
 }
 
@@ -924,14 +940,6 @@ async function stopTarget(orca: OrcaWorkerApi, target: string): Promise<ColabSna
     currentState = { ...currentState, refreshing: true }
     orca.panels.post('colab.state', currentState)
     await execColab(binPath, ['stop', '-s', target], 30_000)
-    if (
-      currentState.pendingClaim &&
-      (currentState.pendingClaim.sessionName === target ||
-        currentState.pendingClaim.endpoint === target)
-    ) {
-      clearAutoReleaseTimer()
-      currentState = { ...currentState, pendingClaim: null }
-    }
     orca.log(`stopped session: ${target}`)
   } catch (err) {
     orca.log(`stop failed (${target}): ${String(err)}`)
@@ -944,8 +952,7 @@ async function stopAllSessions(orca: OrcaWorkerApi): Promise<ColabSnapshot> {
   const binPath = resolveColabBin(settings.colabBinPath)
   if (!binPath) return runRefresh(orca, false)
   try {
-    currentState = { ...currentState, refreshing: true, pendingClaim: null }
-    clearAutoReleaseTimer()
+    currentState = { ...currentState, refreshing: true }
     orca.panels.post('colab.state', currentState)
     await execColab(binPath, ['stop', '--all'], 40_000)
     orca.log('stopped all active sessions')
@@ -953,6 +960,20 @@ async function stopAllSessions(orca: OrcaWorkerApi): Promise<ColabSnapshot> {
     orca.log(`stop --all failed: ${String(err)}`)
   }
   return runRefresh(orca, false)
+}
+
+async function resolveSessionWebUrl(target: string, endpoint: string): Promise<string> {
+  const binPath = resolveColabBin(currentState.settings.colabBinPath)
+  if (binPath && target && target !== '?') {
+    try {
+      const res = await execColab(binPath, ['url', '-s', target], 8_000)
+      const parsed = parseColabUrlOutput(res.stdout)
+      if (parsed) return parsed
+    } catch {
+      // Fall back to direct notebook backend URL
+    }
+  }
+  return buildColabNotebookUrl(endpoint)
 }
 
 export async function activate(orca: OrcaWorkerApi): Promise<void> {
@@ -964,38 +985,53 @@ export async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (input?.locale) lastLocale = input.locale
     return currentState
   })
+
   orca.panels.handle('colab.refresh', async (input) => {
     if (input?.locale) lastLocale = input.locale
     return runRefresh(orca, Boolean(input?.silent))
   })
-  orca.panels.handle('colab.launch', async (input) => handleLaunch(orca, input))
-  orca.panels.handle('colab.cancelWaitlist', async () => {
-    clearWaitlistTimer()
-    const next: ColabSnapshot = { ...currentState, waitlist: null, refreshing: false }
+
+  orca.panels.handle('colab.launch', async (input) => handleLaunch(orca, input ?? {}))
+
+  orca.panels.handle('colab.cancelLaunch', async () => {
+    launchCancelRequested = true
+    try {
+      activeLaunchChild?.kill('SIGTERM')
+    } catch {
+      // Ignore already exited child
+    }
+    const next: ColabSnapshot = { ...currentState, launchStatus: null }
     await persistAndBroadcast(orca, next)
     return next
   })
-  orca.panels.handle('colab.claimSession', async ({ endpoint }) => {
-    if (currentState.pendingClaim?.endpoint === endpoint || !endpoint) {
-      clearAutoReleaseTimer()
-      const next: ColabSnapshot = { ...currentState, pendingClaim: null }
-      await persistAndBroadcast(orca, next)
-      return next
-    }
-    return currentState
+
+  orca.panels.handle('colab.updateLaunchChain', async ({ chain }) => {
+    const normalized = normalizeLaunchChain(chain)
+    const next: ColabSnapshot = { ...currentState, launchChain: normalized }
+    await persistAndBroadcast(orca, next)
+    return next
   })
+
+  orca.panels.handle('colab.openWeb', async ({ target, endpoint }) => {
+    const url = await resolveSessionWebUrl(target, endpoint)
+    return { url }
+  })
+
+  orca.panels.handle('colab.stopSession', async ({ target }) => stopTarget(orca, target))
+  orca.panels.handle('colab.stopAll', async () => stopAllSessions(orca))
+
+  orca.panels.handle('colab.clearHistory', async () => {
+    const next: ColabSnapshot = { ...currentState, usagePoints: [], dailyUsage: [] }
+    await persistAndBroadcast(orca, next)
+    return next
+  })
+
   orca.panels.handle('colab.clearAvailability', async () => {
     const next: ColabSnapshot = { ...currentState, availability: [] }
     await persistAndBroadcast(orca, next)
     return next
   })
-  orca.panels.handle('colab.stopSession', async ({ target }) => stopTarget(orca, target))
-  orca.panels.handle('colab.stopAll', async () => stopAllSessions(orca))
-  orca.panels.handle('colab.clearHistory', async () => {
-    const next: ColabSnapshot = { ...currentState, history: [] }
-    await persistAndBroadcast(orca, next)
-    return next
-  })
+
   orca.panels.handle('colab.updateSettings', async (patch) => {
     for (const [k, v] of Object.entries(patch ?? {})) {
       if (v !== undefined) {
@@ -1028,14 +1064,6 @@ export async function activate(orca: OrcaWorkerApi): Promise<void> {
       : `Colab ${state.balance?.toFixed(2) ?? '--'} CU | ${(state.usageRate ?? 0).toFixed(2)}/hr | ${state.activeAssignments} active`
   })
 
-  orca.commands.register('colab.cancelWaitlist', async () => {
-    clearWaitlistTimer()
-    await persistAndBroadcast(orca, { ...currentState, waitlist: null, refreshing: false })
-    return effectiveLang(currentState.settings) === 'zh-CN'
-      ? '已取消 GPU 候补排队'
-      : 'GPU waitlist cancelled'
-  })
-
   orca.commands.register('colab.stopAll', async () => {
     const state = await stopAllSessions(orca)
     const zh = effectiveLang(state.settings) === 'zh-CN'
@@ -1062,11 +1090,16 @@ export function deactivate(): void {
     clearInterval(pollTimer)
     pollTimer = null
   }
-  clearWaitlistTimer()
-  clearAutoReleaseTimer()
+  launchCancelRequested = true
+  try {
+    activeLaunchChild?.kill('SIGTERM')
+  } catch {
+    // Ignore
+  }
   while (disposables.length > 0) {
     disposables.pop()?.dispose()
   }
 }
 
+export { createRefreshRunner, GPU_TIERS, resolveColabBin }
 export default activate

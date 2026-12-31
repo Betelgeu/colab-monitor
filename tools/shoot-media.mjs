@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import { extname, join, resolve } from 'node:path'
@@ -53,49 +53,113 @@ await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen
 const { port } = server.address()
 const base = `http://127.0.0.1:${port}`
 
-function runChrome(args) {
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(CHROME, args, { stdio: ['ignore', 'ignore', 'pipe'] })
-    let stderr = ''
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk
-    })
-    child.on('error', rejectRun)
-    child.on('close', (code) => {
-      if (code === 0) resolveRun()
-      else rejectRun(new Error(`Chrome exited ${code}: ${stderr.slice(-400)}`))
-    })
-  })
-}
+const chrome = spawn(CHROME, [
+  '--headless=new',
+  '--disable-gpu',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--force-prefers-reduced-motion',
+  '--remote-debugging-port=0',
+  `--user-data-dir=${profileDir}`,
+  'about:blank'
+], { stdio: ['ignore', 'ignore', 'pipe'] })
 
-async function shoot(page, outName, width, height, scale = 1, transparent = false) {
-  const outFile = join(MEDIA_DIR, outName)
-  await runChrome([
-    '--headless=new',
-    '--disable-gpu',
-    '--hide-scrollbars',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--force-prefers-reduced-motion',
-    `--user-data-dir=${profileDir}`,
-    `--window-size=${width},${height}`,
-    `--force-device-scale-factor=${scale}`,
-    ...(transparent ? ['--default-background-color=00000000'] : []),
-    '--virtual-time-budget=4000',
-    `--screenshot=${outFile}`,
-    `${base}/tools/preview/${page}`
-  ])
-  const kb = Math.round(statSync(outFile).size / 1024)
-  console.log(`✓ ${outName} (${width * scale}x${height * scale}, ${kb} KB)`)
+let wsUrl = ''
+const readyPromise = new Promise((resolveReady, rejectReady) => {
+  const timer = setTimeout(() => rejectReady(new Error('Chrome CDP startup timeout')), 10000)
+  chrome.stderr.on('data', (chunk) => {
+    const m = chunk.toString().match(/DevTools listening on (ws:\/\/[^\s]+)/)
+    if (m && !wsUrl) {
+      wsUrl = m[1]
+      clearTimeout(timer)
+      resolveReady(wsUrl)
+    }
+  })
+  chrome.on('exit', (code) => {
+    if (!wsUrl) {
+      clearTimeout(timer)
+      rejectReady(new Error(`Chrome exited early: ${code}`))
+    }
+  })
+})
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws
+    this.id = 0
+    this.pending = new Map()
+    this.listeners = new Map()
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data.toString())
+      if (msg.id && this.pending.has(msg.id)) {
+        const { res, rej } = this.pending.get(msg.id)
+        this.pending.delete(msg.id)
+        if (msg.error) rej(new Error(msg.error.message))
+        else res(msg.result)
+      } else if (msg.method && this.listeners.has(msg.method)) {
+        for (const fn of this.listeners.get(msg.method)) fn(msg.params)
+      }
+    })
+  }
+  send(method, params = {}) {
+    return new Promise((res, rej) => {
+      const id = ++this.id
+      this.pending.set(id, { res, rej })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+  once(method) {
+    return new Promise((res) => {
+      const arr = this.listeners.get(method) || []
+      const fn = (params) => {
+        this.listeners.set(method, (this.listeners.get(method) || []).filter((x) => x !== fn))
+        res(params)
+      }
+      arr.push(fn)
+      this.listeners.set(method, arr)
+    })
+  }
 }
 
 try {
+  await readyPromise
+  const debugPort = new URL(wsUrl).port
+  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
+  const pageTarget = targets.find((t) => t.type === 'page')
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+  await new Promise((r, j) => { ws.addEventListener('open', r); ws.addEventListener('error', j) })
+  const cdp = new CdpClient(ws)
+  await cdp.send('Page.enable')
+
+  async function shoot(page, outName, width, height, scale = 1, transparent = false) {
+    const outFile = join(MEDIA_DIR, outName)
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: scale,
+      mobile: false
+    })
+    await cdp.send('Emulation.setDefaultBackgroundColorOverride', {
+      color: transparent ? { r: 0, g: 0, b: 0, a: 0 } : { r: 255, g: 255, b: 255, a: 1 }
+    })
+    const loaded = cdp.once('Page.loadEventFired')
+    await cdp.send('Page.navigate', { url: `${base}/tools/preview/${page}` })
+    await loaded
+    await new Promise((r) => setTimeout(r, 250))
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
+    writeFileSync(outFile, Buffer.from(shot.data, 'base64'))
+    const kb = Math.round(statSync(outFile).size / 1024)
+    console.log(`✓ ${outName} (${width * scale}x${height * scale}, ${kb} KB)`)
+  }
+
   await shoot('icon.html', 'icon.png', 512, 512, 1, true)
   await shoot('cover.html', 'cover.png', 1600, 1000, 1, false)
   await shoot('screenshot.html?theme=dark&scene=overview', 'screenshot-dark.png', 1280, 800, 2, false)
   await shoot('screenshot.html?theme=light&scene=overview', 'screenshot-light.png', 1280, 800, 2, false)
   await shoot('screenshot.html?theme=dark&scene=trends', 'screenshot-trends.png', 1280, 800, 2, false)
+  ws.close()
 } finally {
+  chrome.kill('SIGKILL')
   server.close()
   rmSync(profileDir, { recursive: true, force: true })
 }

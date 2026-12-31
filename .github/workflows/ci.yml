@@ -36,36 +36,58 @@ jobs:
       - name: Verify JSON manifests
         run: python3 -m json.tool orca-plugin.json > /dev/null && python3 -m json.tool tsconfig.json > /dev/null
 
-      - name: Run unit assertions (parser, open-panel, charts, i18n)
+      - name: Run unit assertions (parser, allocator, worker refresh lock, charts, i18n)
         run: |
           node --experimental-strip-types --input-type=module - <<'JS'
           import assert from 'node:assert/strict'
           import {
             computeHealthLevel,
-            estimateExpiration,
-            formatHours,
+            deriveKernelUtil,
             mergeSessions,
             parseColabLogMetadata,
+            parseColabUrlOutput,
+            parseNvidiaSmiOutput,
             parseSessionLines,
             parseUsageOutput,
-            shouldRecordSample
+            upsertDailyUsage
           } from './src/parser.ts'
           import { chooseOwnKey, pluginKeyFromPath } from './src/open-panel.ts'
           import {
             buildColabNotebookUrl,
-            clampWaitlistPolicy,
             classifyAllocError,
+            DEFAULT_LAUNCH_CHAIN,
             filterEligibleTiers,
-            summarizeAvailabilityByHour
+            getEnabledTierIds,
+            reorderLaunchChain,
+            summarizeAvailabilityByHour,
+            toggleTierInChain
           } from './src/allocator.ts'
-          import { buildExpiryRatio, buildSparklineSvg, buildTrendChartSvg } from './panel/charts.mjs'
-          import { formatRelativeTime, resolveLang, t } from './panel/i18n.mjs'
+          import { createRefreshRunner, resolveColabBin } from './src/refresh.ts'
+          import { buildEfficiencySeries, summarizeAvailability24h } from './panel/charts.mjs'
+          import { formatDuration, formatRelativeTime, resolveLang, t } from './panel/i18n.mjs'
 
+          // activeRefresh recovery check
+          let ready = false
+          const runner = createRefreshRunner(async () => (ready ? 'ok' : 'missing_cli'))
+          assert.equal(await runner.run(), 'missing_cli')
+          assert.equal(runner.isRunning(), false)
+          ready = true
+          assert.equal(await runner.run(), 'ok')
+
+          // Clean CLI lookup
+          const probed = []
+          resolveColabBin('', (p) => { probed.push(p); return false }, '/home/demo')
+          assert.equal(probed.some((p) => p.includes('geminidock')), false)
+
+          // Parsers
           assert.deepEqual(
-            parseUsageOutput('Current balance: 320.50 compute units\nUsage rate: 2.15/hr\nActive assignments: 1\n'),
-            { balance: 320.5, usageRate: 2.15, activeAssignments: 1 }
+            parseUsageOutput('Current balance: 954.87 compute units\nUsage rate: 11.70/hr\nActive assignments: 1\n'),
+            { balance: 954.87, usageRate: 11.7, activeAssignments: 1 }
           )
-          assert.equal(parseUsageOutput('invalid'), null)
+          assert.deepEqual(parseNvidiaSmiOutput('86, 55296, 81920\n'), { utilPct: 86, vramUsedGb: 54, vramTotalGb: 80 })
+          assert.equal(deriveKernelUtil('BUSY (run.py)'), 100)
+          assert.equal(deriveKernelUtil('IDLE'), 0)
+          assert.equal(parseColabUrlOutput('https://colab.research.google.com/drive/123'), 'https://colab.research.google.com/drive/123')
 
           const server = parseSessionLines('[?] ep-1 | Hardware: L4 | Shape: Standard | Variant: GPU\n')
           const local = parseSessionLines('[gpu1] ep-1 | Hardware: L4 | Shape: Standard | Variant: GPU | Status: IDLE\n')
@@ -73,75 +95,45 @@ jobs:
           assert.equal(merged[0].name, 'gpu1')
           assert.equal(merged[0].isOrphan, false)
 
-          const meta = parseColabLogMetadata(
-            '2026-11-26 17:10:52,000 - DEBUG - body\n{"currentBalance":200,"eligibleGpus":["G4","A100","L4","T4"],"ineligibleGpus":["H100"],"eligibleTpus":["V6E1","V5E1"]}\n'
-          )
+          const meta = parseColabLogMetadata('{"eligibleGpus":["G4","A100","L4","T4"],"ineligibleGpus":["H100"],"eligibleTpus":["V6E1"]}\n')
           assert.deepEqual(meta.eligibility?.eligibleGpus, ['G4', 'A100', 'L4', 'T4'])
-          assert.deepEqual(meta.eligibility?.ineligibleGpus, ['H100'])
-          assert.ok(meta.earliestObservedAt !== null)
 
-          const est = estimateExpiration({
-            balance: 340,
-            monthlyCu: 200,
-            billingDay: 20,
-            earliestObservedAt: null,
-            nowMs: new Date(2026, 11, 24, 12, 0, 0).getTime()
-          })
-          assert.ok(est && est.batches.length === 2 && est.soonestCu === 140)
-          assert.equal(formatHours(0.5), '30m')
-          assert.equal(
-            shouldRecordSample([{ at: 1000, balance: 100, usageRate: 0, activeAssignments: 0 }], {
-              at: 2000,
-              balance: 99,
-              usageRate: 0,
-              activeAssignments: 0
-            }),
-            true
-          )
-          assert.equal(
-            computeHealthLevel({
-              status: 'ok',
-              balance: 30,
-              usageRate: 0,
-              activeAssignments: 0,
-              earliestObservedAt: null,
-              settings: {
-                language: 'auto',
-                autoRefresh: true,
-                refreshIntervalSec: 300,
-                lowBalanceThreshold: 50,
-                planMonthlyCu: 200,
-                billingDay: 20,
-                colabBinPath: ''
-              }
-            }),
-            'critical'
-          )
+          // Water-level efficiency chart
+          const now = new Date(2026, 11, 20, 18, 0, 0).getTime()
+          const pts = [
+            { at: now - 3600e3, deltaCu: 30, usageRate: 11.7, balance: 920, utilPct: 80, utilSource: 'nvidia-smi', hardware: 'A100' },
+            { at: now - 7200e3, deltaCu: 10, usageRate: 11.7, balance: 950, utilPct: 20, utilSource: 'kernel-state', hardware: 'A100' }
+          ]
+          const eff = buildEfficiencySeries({ usagePoints: pts, range: '7D', nowMs: now })
+          assert.equal(eff.activeCount, 1)
+          assert.equal(eff.totalCu, 40)
+          assert.equal(eff.avgUtilPct, 65)
+          assert.equal(eff.buckets.filter((b) => !b.active).length, 13)
+          const rollups = upsertDailyUsage(upsertDailyUsage([], pts[0], now), pts[1], now)
+          assert.equal(buildEfficiencySeries({ dailyUsage: rollups, range: '30D', nowMs: now }).totalCu, 40)
 
-          assert.equal(
-            pluginKeyFromPath('/opt/orca/plugins/Denszh.colab-monitor/0123456789abcdef/src/open-panel.ts', 'colab-monitor'),
-            'Denszh.colab-monitor'
-          )
-          assert.equal(
-            chooseOwnKey([{ key: 'Denszh.colab-monitor', status: 'running', isDev: false, panels: true }], null, 'colab-monitor'),
-            'Denszh.colab-monitor'
-          )
+          // Reorder & toggle validation
+          const reordered = reorderLaunchChain(DEFAULT_LAUNCH_CHAIN, 1, 0)
+          assert.equal(reordered[0].id, 'A100')
+          let chain = DEFAULT_LAUNCH_CHAIN
+          chain = toggleTierInChain(chain, 'T4').chain
+          chain = toggleTierInChain(chain, 'L4').chain
+          chain = toggleTierInChain(chain, 'A100').chain
+          assert.equal(toggleTierInChain(chain, 'G4').changed, false)
+          assert.deepEqual(getEnabledTierIds(chain), ['G4'])
 
-          const spark = buildSparklineSvg([{ at: 1000, balance: 320, usageRate: 6.8, activeAssignments: 1 }])
-          assert.ok(spark.svg.includes('<linearGradient'))
-          const trend = buildTrendChartSvg([
-            { at: 1000, balance: 350, usageRate: 0, activeAssignments: 0 },
-            { at: 2000, balance: 320, usageRate: 6.8, activeAssignments: 1 }
-          ])
-          assert.ok(trend.svg.includes('350'))
-          assert.deepEqual(buildExpiryRatio(7), { pct: 8, tone: 'critical' })
-          assert.equal(resolveLang('auto', 'zh-CN'), 'zh-CN')
-          assert.equal(t('en', 'status.busy'), 'Active')
-          assert.equal(formatRelativeTime('en', 1000, 5000), 'just now')
-          assert.deepEqual(clampWaitlistPolicy(10, 99), { intervalSec: 120, maxAttempts: 20 })
-          assert.equal(filterEligibleTiers(['H100', 'G4'], ['H100']).length, 1)
+          // Availability & health
+          assert.equal(summarizeAvailabilityByHour([{ at: 1, hour: 3, tier: 'A100-80', outcome: 'ok' }], 'A100')[3].rate, 1)
+          assert.equal(summarizeAvailability24h([{ at: 1, hour: 3, tier: 'G4', outcome: 'capacity' }], 'G4')[3].tone, 'low')
+          assert.equal(computeHealthLevel({ status: 'ok', balance: 30, usageRate: 0, activeAssignments: 0, settings: { language: 'auto', autoRefresh: true, refreshIntervalSec: 300, lowBalanceThreshold: 50, idleAlertMinutes: 15, colabBinPath: '' } }), 'critical')
           assert.equal(classifyAllocError('HTTP 503 capacity'), 'capacity')
+          assert.equal(filterEligibleTiers(['G4', 'A100'], ['G4']).length, 1)
           assert.ok(buildColabNotebookUrl('ep-1').includes('/tun/m/ep-1'))
-          assert.equal(summarizeAvailabilityByHour([{ at: 1, hour: 3, tier: 'G4', outcome: 'ok' }])[3].rate, 1)
+          assert.equal(pluginKeyFromPath('/opt/orca/plugins/Denszh.colab-monitor/0123456789abcdef/src/open-panel.ts', 'colab-monitor'), 'Denszh.colab-monitor')
+          assert.equal(chooseOwnKey([{ key: 'Denszh.colab-monitor', status: 'running', isDev: false, panels: true }], null, 'colab-monitor'), 'Denszh.colab-monitor')
+          assert.equal(resolveLang('auto', 'zh-CN'), 'zh-CN')
+          assert.equal(t('zh-CN', 'eff.title'), '算力效率')
+          assert.equal(formatDuration(24 * 60_000), '24m')
+          assert.equal(formatRelativeTime('en', 1000, 5000), 'just now')
           console.log('✓ All CI assertions passed')
           JS

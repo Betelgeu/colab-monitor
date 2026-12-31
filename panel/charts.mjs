@@ -1,222 +1,331 @@
-// Pure SVG chart and expiry helpers (zero DOM dependencies).
+// Pure data aggregation and rendering helpers for Colab Monitor (zero DOM dependencies).
 
-let gradientSeq = 0
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
 
-function smoothPath(points) {
-  if (points.length === 0) return ''
-  if (points.length === 1) return `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`
-  let d = `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i]
-    const p1 = points[i + 1]
-    const cx = ((p0.x + p1.x) / 2).toFixed(2)
-    d += ` C ${cx} ${p0.y.toFixed(2)}, ${cx} ${p1.y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`
+export const HIGH_UTIL_THRESHOLD = 50
+
+function pad2(n) {
+  return String(n).padStart(2, '0')
+}
+
+function formatMonthDay(ms) {
+  const d = new Date(ms)
+  return `${d.getMonth() + 1}/${d.getDate()}`
+}
+
+function formatHourRange(startMs, endMs) {
+  const s = new Date(startMs)
+  const e = new Date(endMs)
+  return `${pad2(s.getHours())}:00–${pad2(e.getHours())}:00`
+}
+
+function formatHalfDayLabel(startMs, lang) {
+  const d = new Date(startMs)
+  const md = `${d.getMonth() + 1}/${d.getDate()}`
+  const isAm = d.getHours() < 12
+  if (lang === 'zh-CN') return `${md} ${isAm ? '上午' : '下午'}`
+  return `${md} ${isAm ? 'AM' : 'PM'}`
+}
+
+function pickSource(prev, next) {
+  if (prev === 'nvidia-smi' || next === 'nvidia-smi') return 'nvidia-smi'
+  return prev ?? next ?? null
+}
+
+function localMidnight(ms) {
+  const d = new Date(ms)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime()
+}
+
+function normalizeDailyEntries(usagePoints, dailyUsage) {
+  // Prefer dailyUsage entries when present; also fold in any usagePoints days not yet in dailyUsage.
+  const byDate = new Map()
+  for (const r of Array.isArray(dailyUsage) ? dailyUsage : []) {
+    if (!r || typeof r.ts !== 'number' || typeof r.deltaCu !== 'number') continue
+    if (r.deltaCu <= 0) continue
+    byDate.set(r.date ?? String(r.ts), {
+      ts: r.ts,
+      deltaCu: r.deltaCu,
+      weightedUtilSum: r.weightedUtilSum ?? 0,
+      weightedUtilCu: r.weightedUtilCu ?? 0,
+      utilSource: r.utilSource ?? null
+    })
   }
-  return d
-}
 
-export function buildExpiryRatio(daysLeft) {
-  const clamped = Math.max(0, Math.min(90, Number(daysLeft) || 0))
-  const pct = Math.round((clamped / 90) * 100)
-  let tone = 'ok'
-  if (clamped <= 7) tone = 'critical'
-  else if (clamped <= 14) tone = 'strained'
-  else if (clamped <= 30) tone = 'busy'
-  return { pct, tone }
-}
+  // Fallback synthesis from usagePoints if dailyUsage is empty
+  if (byDate.size === 0 && Array.isArray(usagePoints)) {
+    for (const p of usagePoints) {
+      if (!p || typeof p.at !== 'number' || typeof p.deltaCu !== 'number' || p.deltaCu <= 0) continue
+      const ts = localMidnight(p.at)
+      const key = String(ts)
+      let row = byDate.get(key)
+      if (!row) {
+        row = { ts, deltaCu: 0, weightedUtilSum: 0, weightedUtilCu: 0, utilSource: null }
+        byDate.set(key, row)
+      }
+      row.deltaCu += p.deltaCu
+      if (typeof p.utilPct === 'number' && Number.isFinite(p.utilPct)) {
+        row.weightedUtilSum += p.deltaCu * p.utilPct
+        row.weightedUtilCu += p.deltaCu
+      }
+      row.utilSource = pickSource(row.utilSource, p.utilSource)
+    }
+  }
 
-function strokeStops(burning) {
-  return burning
-    ? ['#4ade80', '#facc15', '#fb923c', '#f87171']
-    : ['#4ade80', '#2dd4bf', '#22d3ee', '#38bdf8']
+  return [...byDate.values()].sort((a, b) => a.ts - b.ts)
 }
 
 /**
- * Generates a responsive SVG sparkline with horizontal multi-stop gradient stroke,
- * vertical area fill, optional threshold guide, glowing endpoint dot, and hover points.
+ * Aggregates compute usage into water-level efficiency buckets for 1D, 7D, 30D, or ALL.
+ *
+ * Strict semantics:
+ * - Idle buckets (`deltaCu === 0`) have `active: false` and MUST NOT render any bar.
+ * - Active buckets compute CU-weighted average GPU utilization (`0-100`).
+ * - Outer capsule `heightRatio` is normalized against the window's peak bucket `deltaCu`.
+ * - Water fill color: `isHighUtil = utilPct >= 50`.
  */
-export function buildSparklineSvg(samples, options = {}) {
-  const width = options.width ?? 320
-  const height = options.height ?? 44
-  const padX = 4
-  const padY = 6
-  const list = Array.isArray(samples) ? samples.slice(-36) : []
+export function buildEfficiencySeries({
+  usagePoints = [],
+  dailyUsage = [],
+  range = '7D',
+  nowMs = Date.now(),
+  lang = 'zh-CN'
+} = {}) {
+  const safeRange = ['1D', '7D', '30D', 'ALL'].includes(range) ? range : '7D'
+  const points = Array.isArray(usagePoints) ? usagePoints : []
 
-  if (list.length === 0) {
-    const y = (height / 2).toFixed(1)
-    return {
-      svg: `<svg class="cm-spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><line class="cm-spark-rail" x1="0" y1="${y}" x2="${width}" y2="${y}" /></svg>`,
-      points: []
+  let rawBuckets = []
+
+  if (safeRange === '1D' || safeRange === '7D') {
+    const slotCount = safeRange === '1D' ? 12 : 14
+    const slotMs = safeRange === '1D' ? 2 * HOUR_MS : 12 * HOUR_MS
+    // Align end to the next boundary so the current slot covers nowMs cleanly
+    const endMs = Math.ceil(nowMs / slotMs) * slotMs
+    const startMs = endMs - slotCount * slotMs
+
+    rawBuckets = Array.from({ length: slotCount }, (_, idx) => {
+      const bStart = startMs + idx * slotMs
+      const bEnd = bStart + slotMs
+      return {
+        index: idx,
+        startMs: bStart,
+        endMs: bEnd,
+        label:
+          safeRange === '1D'
+            ? formatHourRange(bStart, bEnd)
+            : formatHalfDayLabel(bStart, lang),
+        deltaCu: 0,
+        weightedUtilSum: 0,
+        weightedUtilCu: 0,
+        utilSource: null
+      }
+    })
+
+    for (const p of points) {
+      if (!p || typeof p.at !== 'number' || typeof p.deltaCu !== 'number' || p.deltaCu <= 0) continue
+      if (p.at < startMs || p.at > endMs) continue
+      const idx = Math.min(slotCount - 1, Math.max(0, Math.floor((p.at - startMs) / slotMs)))
+      const b = rawBuckets[idx]
+      b.deltaCu += p.deltaCu
+      if (typeof p.utilPct === 'number' && Number.isFinite(p.utilPct)) {
+        b.weightedUtilSum += p.deltaCu * p.utilPct
+        b.weightedUtilCu += p.deltaCu
+      }
+      b.utilSource = pickSource(b.utilSource, p.utilSource)
+    }
+  } else if (safeRange === '30D') {
+    const slotCount = 15
+    const slotDays = 2
+    const todayEnd = localMidnight(nowMs) + DAY_MS
+    const startMs = todayEnd - slotCount * slotDays * DAY_MS
+    const daily = normalizeDailyEntries(points, dailyUsage)
+
+    rawBuckets = Array.from({ length: slotCount }, (_, idx) => {
+      const bStart = startMs + idx * slotDays * DAY_MS
+      const bEnd = bStart + slotDays * DAY_MS
+      return {
+        index: idx,
+        startMs: bStart,
+        endMs: bEnd,
+        label: `${formatMonthDay(bStart)}–${formatMonthDay(bEnd - DAY_MS)}`,
+        deltaCu: 0,
+        weightedUtilSum: 0,
+        weightedUtilCu: 0,
+        utilSource: null
+      }
+    })
+
+    for (const d of daily) {
+      if (d.ts < startMs || d.ts >= todayEnd) continue
+      const idx = Math.min(
+        slotCount - 1,
+        Math.max(0, Math.floor((d.ts - startMs) / (slotDays * DAY_MS)))
+      )
+      const b = rawBuckets[idx]
+      b.deltaCu += d.deltaCu
+      b.weightedUtilSum += d.weightedUtilSum
+      b.weightedUtilCu += d.weightedUtilCu
+      b.utilSource = pickSource(b.utilSource, d.utilSource)
+    }
+  } else {
+    // ALL
+    const daily = normalizeDailyEntries(points, dailyUsage)
+    if (daily.length === 0) {
+      return {
+        range: safeRange,
+        buckets: [],
+        activeCount: 0,
+        totalCu: 0,
+        avgUtilPct: null,
+        maxDeltaCu: 0
+      }
+    }
+    const todayEnd = localMidnight(nowMs) + DAY_MS
+    const firstTs = Math.min(daily[0].ts, localMidnight(nowMs))
+    const totalDays = Math.max(1, Math.round((todayEnd - firstTs) / DAY_MS))
+    const slotCount = Math.min(14, Math.max(7, totalDays))
+    const spanMs = Math.max(slotCount * DAY_MS, todayEnd - firstTs)
+    const startMs = todayEnd - spanMs
+    const slotMs = spanMs / slotCount
+
+    rawBuckets = Array.from({ length: slotCount }, (_, idx) => {
+      const bStart = startMs + idx * slotMs
+      const bEnd = bStart + slotMs
+      const label =
+        slotMs <= DAY_MS * 1.1
+          ? formatMonthDay(bStart)
+          : `${formatMonthDay(bStart)}–${formatMonthDay(Math.max(bStart, bEnd - DAY_MS))}`
+      return {
+        index: idx,
+        startMs: bStart,
+        endMs: bEnd,
+        label,
+        deltaCu: 0,
+        weightedUtilSum: 0,
+        weightedUtilCu: 0,
+        utilSource: null
+      }
+    })
+
+    for (const d of daily) {
+      if (d.ts < startMs || d.ts >= todayEnd) continue
+      const idx = Math.min(slotCount - 1, Math.max(0, Math.floor((d.ts - startMs) / slotMs)))
+      const b = rawBuckets[idx]
+      b.deltaCu += d.deltaCu
+      b.weightedUtilSum += d.weightedUtilSum
+      b.weightedUtilCu += d.weightedUtilCu
+      b.utilSource = pickSource(b.utilSource, d.utilSource)
     }
   }
 
-  const values = list.map((s) => s.balance)
-  let minVal = Math.min(...values)
-  let maxVal = Math.max(...values)
-  if (typeof options.threshold === 'number' && options.threshold > 0 && minVal < options.threshold * 1.35) {
-    minVal = Math.min(minVal, options.threshold * 0.9)
-  }
-  if (maxVal - minVal < 1) {
-    minVal = Math.max(0, minVal - 2)
-    maxVal = maxVal + 2
-  }
-  const span = maxVal - minVal || 1
-  const usableW = width - padX * 2
-  const usableH = height - padY * 2
+  let maxDeltaCu = 0
+  let totalCu = 0
+  let totalWeightedSum = 0
+  let totalWeightedCu = 0
+  let activeCount = 0
 
-  const pts = list.map((s, idx) => {
-    const ratioX = list.length === 1 ? 1 : idx / (list.length - 1)
-    const x = list.length === 1 ? width - padX : padX + ratioX * usableW
-    const y = padY + (1 - (s.balance - minVal) / span) * usableH
+  for (const b of rawBuckets) {
+    if (b.deltaCu > 0.0001) {
+      activeCount += 1
+      totalCu += b.deltaCu
+      if (b.deltaCu > maxDeltaCu) maxDeltaCu = b.deltaCu
+      totalWeightedSum += b.weightedUtilSum
+      totalWeightedCu += b.weightedUtilCu
+    }
+  }
+
+  const buckets = rawBuckets.map((b) => {
+    const active = b.deltaCu > 0.0001
+    if (!active) {
+      return {
+        index: b.index,
+        startMs: b.startMs,
+        endMs: b.endMs,
+        label: b.label,
+        active: false,
+        deltaCu: 0,
+        heightRatio: 0,
+        utilPct: null,
+        isHighUtil: false,
+        utilSource: null
+      }
+    }
+    const utilPct =
+      b.weightedUtilCu > 0
+        ? Math.max(0, Math.min(100, Math.round(b.weightedUtilSum / b.weightedUtilCu)))
+        : 0
     return {
-      x,
-      y,
-      at: s.at,
-      balance: s.balance,
-      usageRate: s.usageRate,
-      activeAssignments: s.activeAssignments
+      index: b.index,
+      startMs: b.startMs,
+      endMs: b.endMs,
+      label: b.label,
+      active: true,
+      deltaCu: Number(b.deltaCu.toFixed(2)),
+      heightRatio: maxDeltaCu > 0 ? b.deltaCu / maxDeltaCu : 0,
+      utilPct,
+      isHighUtil: utilPct >= HIGH_UTIL_THRESHOLD,
+      utilSource: b.utilSource
     }
   })
 
-  const linePoints = pts.length === 1 ? [{ ...pts[0], x: padX }, pts[0]] : pts
-  const lineD = smoothPath(linePoints)
-  const last = linePoints[linePoints.length - 1]
-  const first = linePoints[0]
-  const areaD = `${lineD} L ${last.x.toFixed(2)} ${height} L ${first.x.toFixed(2)} ${height} Z`
-  const seq = ++gradientSeq
-  const areaGid = `cm-sa-${seq}`
-  const strokeGid = `cm-ss-${seq}`
-  const burning = last.usageRate > 0 || last.balance < first.balance - 0.5
-  const [c0, c1, c2, c3] = strokeStops(burning)
-
-  let thresholdLine = ''
-  if (
-    typeof options.threshold === 'number' &&
-    options.threshold >= minVal &&
-    options.threshold <= maxVal
-  ) {
-    const ty = (padY + (1 - (options.threshold - minVal) / span) * usableH).toFixed(2)
-    thresholdLine = `<line class="cm-spark-thresh" x1="0" y1="${ty}" x2="${width}" y2="${ty}" />`
-  }
-
-  const svg = [
-    `<svg class="cm-spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">`,
-    `<defs>`,
-    `<linearGradient id="${strokeGid}" x1="0%" y1="0%" x2="100%" y2="0%">`,
-    `<stop offset="0%" stop-color="${c0}" />`,
-    `<stop offset="40%" stop-color="${c1}" />`,
-    `<stop offset="75%" stop-color="${c2}" />`,
-    `<stop offset="100%" stop-color="${c3}" />`,
-    `</linearGradient>`,
-    `<linearGradient id="${areaGid}" x1="0" y1="0" x2="0" y2="1">`,
-    `<stop offset="0%" stop-color="${c2}" stop-opacity="0.28" />`,
-    `<stop offset="100%" stop-color="${c0}" stop-opacity="0.01" />`,
-    `</linearGradient>`,
-    `</defs>`,
-    `<line class="cm-spark-rail" x1="0" y1="${height - 1}" x2="${width}" y2="${height - 1}" />`,
-    thresholdLine,
-    `<path d="${areaD}" fill="url(#${areaGid})" />`,
-    `<path d="${lineD}" fill="none" stroke="url(#${strokeGid})" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke" />`,
-    `<circle cx="${last.x.toFixed(2)}" cy="${last.y.toFixed(2)}" r="4.5" fill="${c3}" opacity="0.26" />`,
-    `<circle cx="${last.x.toFixed(2)}" cy="${last.y.toFixed(2)}" r="2.8" fill="${c3}" />`,
-    `</svg>`
-  ].join('')
-
-  return { svg, points: pts }
-}
-
-/**
- * Generates a larger area trend chart with gridlines, Y-axis ticks, multi-stop gradient, and peak marker.
- */
-export function buildTrendChartSvg(samples, options = {}) {
-  const width = options.width ?? 360
-  const height = options.height ?? 132
-  const padL = 6
-  const padR = 34
-  const padT = 16
-  const padB = 18
-  const list = Array.isArray(samples) ? samples.slice(-80) : []
-
-  if (list.length < 2) {
-    return { svg: '', points: [] }
-  }
-
-  const values = list.map((s) => s.balance)
-  let minVal = Math.min(...values)
-  let maxVal = Math.max(...values)
-  if (maxVal - minVal < 0.5) {
-    minVal = Math.max(0, minVal - 1)
-    maxVal = maxVal + 1
-  }
-  const midVal = (minVal + maxVal) / 2
-  const span = maxVal - minVal || 1
-  const usableW = width - padL - padR
-  const usableH = height - padT - padB
-
-  const pts = list.map((s, idx) => {
-    const x = padL + (idx / (list.length - 1)) * usableW
-    const y = padT + (1 - (s.balance - minVal) / span) * usableH
-    return {
-      x,
-      y,
-      at: s.at,
-      balance: s.balance,
-      usageRate: s.usageRate,
-      activeAssignments: s.activeAssignments
-    }
-  })
-
-  let peak = pts[0]
-  for (const p of pts) {
-    if (p.balance > peak.balance) peak = p
-  }
-
-  const lineD = smoothPath(pts)
-  const first = pts[0]
-  const last = pts[pts.length - 1]
-  const bottomY = height - padB
-  const areaD = `${lineD} L ${last.x.toFixed(2)} ${bottomY} L ${first.x.toFixed(2)} ${bottomY} Z`
-  const midY = (padT + usableH / 2).toFixed(2)
-  const seq = ++gradientSeq
-  const areaGid = `cm-ta-${seq}`
-  const strokeGid = `cm-ts-${seq}`
-  const burning = last.usageRate > 0 || last.balance < first.balance - 0.5
-  const [c0, c1, c2, c3] = strokeStops(burning)
-
-  const tickX = (width - padR + 4).toFixed(1)
-  const svg = [
-    `<svg class="cm-trend-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">`,
-    `<defs>`,
-    `<linearGradient id="${strokeGid}" x1="0%" y1="0%" x2="100%" y2="0%">`,
-    `<stop offset="0%" stop-color="${c0}" />`,
-    `<stop offset="40%" stop-color="${c1}" />`,
-    `<stop offset="75%" stop-color="${c2}" />`,
-    `<stop offset="100%" stop-color="${c3}" />`,
-    `</linearGradient>`,
-    `<linearGradient id="${areaGid}" x1="0" y1="0" x2="0" y2="1">`,
-    `<stop offset="0%" stop-color="${c2}" stop-opacity="0.30" />`,
-    `<stop offset="100%" stop-color="${c0}" stop-opacity="0.02" />`,
-    `</linearGradient>`,
-    `</defs>`,
-    `<line class="cm-gridline" x1="${padL}" y1="${padT}" x2="${width - padR}" y2="${padT}" />`,
-    `<line class="cm-gridline cm-gridline--soft" x1="${padL}" y1="${midY}" x2="${width - padR}" y2="${midY}" />`,
-    `<line class="cm-gridline" x1="${padL}" y1="${bottomY}" x2="${width - padR}" y2="${bottomY}" />`,
-    `<text class="cm-grid-tick" x="${tickX}" y="${padT + 3}">${maxVal.toFixed(0)}</text>`,
-    `<text class="cm-grid-tick" x="${tickX}" y="${Number(midY) + 3}">${midVal.toFixed(0)}</text>`,
-    `<text class="cm-grid-tick" x="${tickX}" y="${bottomY + 3}">${minVal.toFixed(0)}</text>`,
-    `<path d="${areaD}" fill="url(#${areaGid})" />`,
-    `<path d="${lineD}" fill="none" stroke="url(#${strokeGid})" stroke-width="2.2" stroke-linecap="round" vector-effect="non-scaling-stroke" />`,
-    `<circle cx="${peak.x.toFixed(2)}" cy="${peak.y.toFixed(2)}" r="3.5" fill="var(--cm-card)" stroke="${c0}" stroke-width="1.8" />`,
-    `<circle cx="${last.x.toFixed(2)}" cy="${last.y.toFixed(2)}" r="5" fill="${c3}" opacity="0.25" />`,
-    `<circle cx="${last.x.toFixed(2)}" cy="${last.y.toFixed(2)}" r="3.2" fill="${c3}" />`,
-    `</svg>`
-  ].join('')
+  const avgUtilPct =
+    totalWeightedCu > 0
+      ? Math.max(0, Math.min(100, Math.round(totalWeightedSum / totalWeightedCu)))
+      : null
 
   return {
-    svg,
-    points: pts,
-    minVal,
-    maxVal,
-    peakBalance: peak.balance
+    range: safeRange,
+    buckets,
+    activeCount,
+    totalCu: Number(totalCu.toFixed(1)),
+    avgUtilPct,
+    maxDeltaCu: Number(maxDeltaCu.toFixed(2))
   }
+}
+
+export function normalizeTierKey(raw) {
+  const upper = String(raw ?? '').trim().toUpperCase()
+  if (upper === 'G4') return 'G4'
+  if (upper === 'A100' || upper.startsWith('A100-')) return 'A100'
+  if (upper === 'L4') return 'L4'
+  if (upper === 'T4') return 'T4'
+  return upper
+}
+
+export function summarizeAvailability24h(records = [], tierFilter = 'ALL') {
+  const filterKey = tierFilter === 'ALL' ? 'ALL' : normalizeTierKey(tierFilter)
+  const buckets = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    ok: 0,
+    failed: 0,
+    total: 0,
+    rate: null,
+    tone: 'empty'
+  }))
+
+  for (const r of Array.isArray(records) ? records : []) {
+    if (!r || r.outcome === 'entitlement') continue
+    const recTier = normalizeTierKey(r.tier)
+    if (filterKey !== 'ALL' && recTier !== filterKey) continue
+    const h = Math.max(0, Math.min(23, Math.floor(r.hour)))
+    const b = buckets[h]
+    b.total += 1
+    if (r.outcome === 'ok') b.ok += 1
+    else b.failed += 1
+  }
+
+  for (const b of buckets) {
+    if (b.total === 0) {
+      b.rate = null
+      b.tone = 'empty'
+    } else {
+      b.rate = b.ok / b.total
+      if (b.rate >= 0.7) b.tone = 'high'
+      else if (b.rate >= 0.3) b.tone = 'mid'
+      else b.tone = 'low'
+    }
+  }
+
+  return buckets
 }

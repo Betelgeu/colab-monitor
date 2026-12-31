@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=380, initial-scale=1" />
+    <title>Colab Monitor — 380px Sidebar Verification</title>
+    <link rel="stylesheet" href="/panel/style.css" />
+    <style>
+      html, body {
+        width: 380px;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+      }
+      .cm {
+        width: 380px;
+        max-width: 380px;
+        min-height: 700px;
+      }
+      .cm-scrim,
+      .cm-drawer {
+        max-width: 380px;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="app" class="cm"></main>
+    <script type="module">
+      import { mountColabView } from '/panel/view.mjs'
+
+      const params = new URLSearchParams(location.search)
+      const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
+      const overlay = params.get('overlay') || null // null | 'reorder' | 'settings'
+      const showLogs = params.get('logs') === '1'
+      const idle = params.get('idle') === '1'
+      document.documentElement.className = theme
+
+      // Fixed reference timestamp for deterministic 14-slot 7D alignment
+      const now = new Date(2026, 11, 20, 17, 30, 0).getTime()
+      const HOUR = 60 * 60 * 1000
+      const SLOT = 12 * HOUR
+      const endMs = Math.ceil(now / SLOT) * SLOT
+      const startMs = endMs - 14 * SLOT
+
+      // 14 slots matching the visual rhythm of colab-b-final-main.jpg:
+      // slots 5, 11, 12 are idle (deltaCu === 0 -> strictly empty!)
+      // slots 4 and 10 have tall burn with low util (exposes empty burn!)
+      const slotSpecs = [
+        { slot: 0, cu: 10.6, util: 78, src: 'nvidia-smi' },
+        { slot: 1, cu: 16.4, util: 84, src: 'nvidia-smi' },
+        { slot: 2, cu: 12.2, util: 82, src: 'nvidia-smi' },
+        { slot: 3, cu: 18.8, util: 86, src: 'nvidia-smi' },
+        { slot: 4, cu: 16.2, util: 22, src: 'nvidia-smi' },
+        // slot 5: idle (empty)
+        { slot: 6, cu: 9.8, util: 76, src: 'nvidia-smi' },
+        { slot: 7, cu: 13.8, util: 80, src: 'nvidia-smi' },
+        { slot: 8, cu: 14.0, util: 85, src: 'nvidia-smi' },
+        { slot: 9, cu: 17.6, util: 88, src: 'nvidia-smi' },
+        { slot: 10, cu: 15.8, util: 20, src: 'kernel-state' },
+        // slots 11, 12: idle (empty)
+        { slot: 12, cu: 10.4, util: 77, src: 'nvidia-smi' },
+        { slot: 13, cu: 16.6, util: 86, src: 'nvidia-smi' }
+      ]
+
+      // Scale so totalCu = 142.4 CU and weighted avg ≈ 71%
+      const rawTotal = slotSpecs.reduce((s, x) => s + x.cu, 0)
+      const scale = 142.4 / rawTotal
+      let bal = 1097.27
+      const usagePoints = slotSpecs.map((item) => {
+        const deltaCu = Number((item.cu * scale).toFixed(2))
+        bal = Number((bal - deltaCu).toFixed(2))
+        return {
+          at: startMs + item.slot * SLOT + 3 * HOUR,
+          deltaCu,
+          usageRate: 11.7,
+          balance: bal,
+          utilPct: item.util,
+          utilSource: item.src,
+          hardware: 'A100'
+        }
+      })
+
+      // 24h availability bars matching colab-b-final-main.jpg pattern
+      const availPattern = [
+        'ok', 'ok', 'cap', 'ok', 'ok', null,
+        'ok', 'ok', 'cap', 'ok', 'ok', 'ok',
+        'ok', null, 'ok', null, null, 'ok',
+        'cap', 'ok', 'ok', null, 'ok', 'ok'
+      ]
+      const availability = []
+      availPattern.forEach((p, hour) => {
+        if (!p) return
+        availability.push({
+          at: now - 3600e3,
+          hour,
+          tier: hour % 3 === 0 ? 'G4' : hour % 2 === 0 ? 'A100' : 'L4',
+          outcome: p === 'ok' ? 'ok' : 'capacity'
+        })
+      })
+
+      const launchChain =
+        overlay === 'reorder'
+          ? [
+              { id: 'G4', enabled: true },
+              { id: 'A100', enabled: true },
+              { id: 'L4', enabled: true },
+              { id: 'T4', enabled: false }
+            ]
+          : [
+              { id: 'G4', enabled: true },
+              { id: 'A100', enabled: true },
+              { id: 'L4', enabled: true },
+              { id: 'T4', enabled: true }
+            ]
+
+      const sampleState = {
+        status: 'ok',
+        balance: 954.87,
+        usageRate: idle ? 0 : 11.7,
+        activeAssignments: idle ? 0 : 1,
+        sessions: idle
+          ? []
+          : [
+              {
+                name: 'gpu-train',
+                endpoint: 'm-s-demo-a100-9f2a',
+                hardware: 'A100',
+                shape: 'High-RAM',
+                variant: 'GPU',
+                status: 'BUSY (train.py)',
+                isOrphan: false,
+                utilPct: 86,
+                utilSource: 'nvidia-smi',
+                vramUsedGb: 54,
+                vramTotalGb: 80,
+                startedAt: now - 24 * 60_000,
+                sessionCuSpent: 4.68
+              }
+            ],
+        usagePoints,
+        dailyUsage: [],
+        availability,
+        eligibility: {
+          eligibleGpus: ['G4', 'A100', 'L4', 'T4'],
+          ineligibleGpus: [],
+          eligibleTpus: ['V6E1']
+        },
+        launchChain,
+        launchStatus: null,
+        lastUpdated: now - 15_000,
+        error: null,
+        errorKind: 'none',
+        colabPath: '/opt/homebrew/bin/colab',
+        refreshing: false,
+        idleSinceByEndpoint: {},
+        settings: {
+          language: 'zh-CN',
+          autoRefresh: true,
+          refreshIntervalSec: 300,
+          lowBalanceThreshold: 50,
+          idleAlertMinutes: 15,
+          colabBinPath: ''
+        }
+      }
+
+      mountColabView(document.getElementById('app'), {
+        initialState: sampleState,
+        initialLocale: 'zh-CN',
+        initialRange: '7D',
+        initialOverlay: overlay,
+        initialShowLogs: showLogs,
+        nowProvider: () => now
+      })
+    </script>
+  </body>
+</html>
