@@ -146,12 +146,19 @@
         usagePoints,
         dailyUsage: [],
         availability,
-        eligibility: { eligibleGpus: ['G4', 'A100', 'L4', 'T4'], ineligibleGpus: [], eligibleTpus: [] },
+        eligibility: {
+          eligibleGpus: ['H100', 'G4', 'A100', 'L4', 'T4'],
+          ineligibleGpus: [],
+          eligibleTpus: ['V6E1', 'V5E1']
+        },
         launchChain: [
+          { id: 'H100', enabled: true },
           { id: 'G4', enabled: true },
           { id: 'A100', enabled: true },
           { id: 'L4', enabled: true },
-          { id: 'T4', enabled: true }
+          { id: 'T4', enabled: true },
+          { id: 'V6E1', enabled: false },
+          { id: 'V5E1', enabled: false }
         ],
         launchProgress: null,
         lastUpdated: now - 15_000,
@@ -197,7 +204,7 @@
         document.getElementById('p1').textContent =
           'Water-level efficiency capsules pair CU burn height against live GPU utilization, exposing idle waste at a glance.'
         document.getElementById('p2').textContent =
-          'Launch with one click across your custom G4 → A100 → L4 → T4 priority ladder, or drag to reorder tiers.'
+          'Launch with one click across your unlocked H100 → G4 → A100 → L4 → T4 priority ladder, or enable TPU v6e / v5e in Order.'
 
         mountColabView(document.getElementById('panel-left'), {
           initialState: baseState,
@@ -205,15 +212,7 @@
           nowProvider: () => now
         })
         mountColabView(document.getElementById('panel-right'), {
-          initialState: {
-            ...baseState,
-            launchChain: [
-              { id: 'G4', enabled: true },
-              { id: 'A100', enabled: true },
-              { id: 'L4', enabled: true },
-              { id: 'T4', enabled: false }
-            ]
-          },
+          initialState: baseState,
           initialLocale: 'en',
           initialOverlay: 'reorder',
           nowProvider: () => now

@@ -1,78 +1,217 @@
-import type { AvailabilityRecord, ColabSession, GpuTierId, PriorityTierEntry } from './protocol'
+import type {
+  AcceleratorKind,
+  AvailabilityRecord,
+  ColabEligibility,
+  ColabSession,
+  GpuTierId,
+  PriorityTierEntry
+} from './protocol'
 
 export interface GpuTierSpec {
   id: GpuTierId
   apiKey: string
+  kind: AcceleratorKind
   label: string
+  shortLabel: string
   vramLabel: string
   rateText: string
   ratePerHr: number
+  defaultEnabled: boolean
   args: string[]
 }
 
 export const GPU_TIERS: Record<GpuTierId, GpuTierSpec> = {
+  H100: {
+    id: 'H100',
+    apiKey: 'H100',
+    kind: 'gpu',
+    label: 'H100',
+    shortLabel: 'H100',
+    vramLabel: '80G',
+    rateText: '~18.1/h',
+    ratePerHr: 18.1,
+    defaultEnabled: true,
+    args: ['--gpu', 'H100']
+  },
   G4: {
     id: 'G4',
     apiKey: 'G4',
+    kind: 'gpu',
     label: 'G4',
+    shortLabel: 'G4',
     vramLabel: '96G',
-    rateText: '15.0/h',
+    rateText: '~15.0/h',
     ratePerHr: 15.0,
+    defaultEnabled: true,
     args: ['--gpu', 'G4']
   },
   A100: {
     id: 'A100',
     apiKey: 'A100',
+    kind: 'gpu',
     label: 'A100',
+    shortLabel: 'A100',
     vramLabel: '80G',
-    rateText: '11.7/h',
+    rateText: '~11.7/h',
     ratePerHr: 11.7,
+    defaultEnabled: true,
     args: ['--gpu', 'A100', '--high-mem']
   },
   L4: {
     id: 'L4',
     apiKey: 'L4',
+    kind: 'gpu',
     label: 'L4',
+    shortLabel: 'L4',
     vramLabel: '24G',
-    rateText: '2.2/h',
+    rateText: '~2.2/h',
     ratePerHr: 2.2,
+    defaultEnabled: true,
     args: ['--gpu', 'L4']
   },
   T4: {
     id: 'T4',
     apiKey: 'T4',
+    kind: 'gpu',
     label: 'T4',
+    shortLabel: 'T4',
     vramLabel: '16G',
-    rateText: '1.2/h',
+    rateText: '~1.2/h',
     ratePerHr: 1.2,
+    defaultEnabled: true,
     args: ['--gpu', 'T4']
+  },
+  V6E1: {
+    id: 'V6E1',
+    apiKey: 'V6E1',
+    kind: 'tpu',
+    label: 'TPU v6e',
+    shortLabel: 'v6e',
+    vramLabel: '32G HBM',
+    rateText: '~4.1/h',
+    ratePerHr: 4.1,
+    defaultEnabled: false,
+    args: ['--tpu', 'V6E1']
+  },
+  V5E1: {
+    id: 'V5E1',
+    apiKey: 'V5E1',
+    kind: 'tpu',
+    label: 'TPU v5e',
+    shortLabel: 'v5e',
+    vramLabel: '16G HBM',
+    rateText: '~2.9/h',
+    ratePerHr: 2.9,
+    defaultEnabled: false,
+    args: ['--tpu', 'V5E1']
   }
 }
 
-export const GPU_TIER_IDS: readonly GpuTierId[] = ['G4', 'A100', 'L4', 'T4']
+export const DEFAULT_ELIGIBLE_GPUS: readonly GpuTierId[] = ['H100', 'G4', 'A100', 'L4', 'T4']
+export const DEFAULT_ELIGIBLE_TPUS: readonly GpuTierId[] = ['V6E1', 'V5E1']
+export const GPU_TIER_IDS: readonly GpuTierId[] = [...DEFAULT_ELIGIBLE_GPUS, ...DEFAULT_ELIGIBLE_TPUS]
 
-export const DEFAULT_LAUNCH_CHAIN: readonly PriorityTierEntry[] = [
-  { id: 'G4', enabled: true },
-  { id: 'A100', enabled: true },
-  { id: 'L4', enabled: true },
-  { id: 'T4', enabled: true }
-]
+export const DEFAULT_ELIGIBILITY: ColabEligibility = {
+  eligibleGpus: [...DEFAULT_ELIGIBLE_GPUS],
+  ineligibleGpus: [],
+  eligibleTpus: [...DEFAULT_ELIGIBLE_TPUS]
+}
+
+export const DEFAULT_LAUNCH_CHAIN: readonly PriorityTierEntry[] = GPU_TIER_IDS.map((id) => ({
+  id,
+  enabled: GPU_TIERS[id].defaultEnabled
+}))
 
 export function normalizeTierId(raw: string): GpuTierId | null {
   const upper = String(raw ?? '').trim().toUpperCase()
+  if (!upper) return null
+  if (upper === 'H100' || upper.startsWith('H100-') || upper.includes('H100')) return 'H100'
   if (upper === 'G4') return 'G4'
   if (upper === 'A100' || upper.startsWith('A100-')) return 'A100'
   if (upper === 'L4') return 'L4'
   if (upper === 'T4') return 'T4'
+  if (
+    upper === 'V6E1' ||
+    upper === 'V6E' ||
+    upper === 'V6E-1' ||
+    upper === 'TPU-V6E1' ||
+    upper === 'TPU V6E' ||
+    upper === 'TPU V6E-1'
+  ) {
+    return 'V6E1'
+  }
+  if (
+    upper === 'V5E1' ||
+    upper === 'V5E' ||
+    upper === 'V5E-1' ||
+    upper === 'TPU-V5E1' ||
+    upper === 'TPU V5E' ||
+    upper === 'TPU V5E-1'
+  ) {
+    return 'V5E1'
+  }
   return null
 }
 
 /**
- * Ensures all 4 tiers appear exactly once and at least 1 tier remains enabled.
+ * Resolves account eligibility with a graceful full-catalog fallback when colab.log
+ * has not recorded `eligibleGpus` / `eligibleTpus` yet.
+ */
+export function resolveEffectiveEligibility(
+  eligibility?: ColabEligibility | null
+): ColabEligibility {
+  if (!eligibility) {
+    return {
+      eligibleGpus: [...DEFAULT_ELIGIBILITY.eligibleGpus],
+      ineligibleGpus: [],
+      eligibleTpus: [...DEFAULT_ELIGIBILITY.eligibleTpus]
+    }
+  }
+  const hasAny = eligibility.eligibleGpus.length > 0 || eligibility.eligibleTpus.length > 0
+  if (!hasAny) {
+    return {
+      eligibleGpus: [...DEFAULT_ELIGIBILITY.eligibleGpus],
+      ineligibleGpus: [...eligibility.ineligibleGpus],
+      eligibleTpus: [...DEFAULT_ELIGIBILITY.eligibleTpus]
+    }
+  }
+  return {
+    eligibleGpus: [...eligibility.eligibleGpus],
+    ineligibleGpus: [...eligibility.ineligibleGpus],
+    eligibleTpus: [...eligibility.eligibleTpus]
+  }
+}
+
+/**
+ * Returns the canonical ordered list of known accelerators unlocked for this account.
+ */
+export function getUnlockedTierIds(eligibility?: ColabEligibility | null): GpuTierId[] {
+  const effective = resolveEffectiveEligibility(eligibility)
+  const blocked = new Set(effective.ineligibleGpus.map((g) => normalizeTierId(g) ?? g.toUpperCase()))
+  const unlocked = new Set<GpuTierId>()
+
+  for (const raw of [...effective.eligibleGpus, ...effective.eligibleTpus]) {
+    const id = normalizeTierId(raw)
+    if (!id) continue
+    if (blocked.has(id) || blocked.has(GPU_TIERS[id].apiKey)) continue
+    unlocked.add(id)
+  }
+
+  const ordered = GPU_TIER_IDS.filter((id) => unlocked.has(id))
+  return ordered.length > 0 ? ordered : [...GPU_TIER_IDS]
+}
+
+/**
+ * Ensures every unlocked accelerator appears exactly once, smoothly migrates legacy
+ * 4-GPU chains (inserting newly discovered GPUs like H100 by canonical rank and
+ * appending TPUs as disabled by default), and guarantees at least 1 entry stays enabled.
  */
 export function normalizeLaunchChain(
-  input?: readonly Partial<PriorityTierEntry>[] | null
+  input?: readonly Partial<PriorityTierEntry>[] | null,
+  eligibility?: ColabEligibility | null
 ): PriorityTierEntry[] {
+  const allowedIds = getUnlockedTierIds(eligibility)
+  const allowedSet = new Set<GpuTierId>(allowedIds)
   const out: PriorityTierEntry[] = []
   const seen = new Set<GpuTierId>()
 
@@ -80,21 +219,35 @@ export function normalizeLaunchChain(
     for (const item of input) {
       if (!item || typeof item.id !== 'string') continue
       const normalized = normalizeTierId(item.id)
-      if (!normalized || seen.has(normalized)) continue
+      if (!normalized || !allowedSet.has(normalized) || seen.has(normalized)) continue
       seen.add(normalized)
       out.push({ id: normalized, enabled: item.enabled !== false })
     }
   }
 
-  for (const id of GPU_TIER_IDS) {
-    if (!seen.has(id)) {
-      seen.add(id)
-      out.push({ id, enabled: true })
+  const canonicalRank = (id: GpuTierId) => GPU_TIER_IDS.indexOf(id)
+
+  for (const id of allowedIds) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    const spec = GPU_TIERS[id]
+    const entry: PriorityTierEntry = { id, enabled: spec.defaultEnabled }
+    if (spec.kind === 'gpu') {
+      const targetRank = canonicalRank(id)
+      const insertAt = out.findIndex(
+        (existing) => GPU_TIERS[existing.id].kind === 'tpu' || canonicalRank(existing.id) > targetRank
+      )
+      if (insertAt === -1) out.push(entry)
+      else out.splice(insertAt, 0, entry)
+    } else {
+      out.push(entry)
     }
   }
 
-  if (!out.some((entry) => entry.enabled)) {
-    out[0].enabled = true
+  if (out.length > 0 && !out.some((entry) => entry.enabled)) {
+    const firstGpu = out.find((entry) => GPU_TIERS[entry.id].kind === 'gpu')
+    if (firstGpu) firstGpu.enabled = true
+    else out[0].enabled = true
   }
   return out
 }
@@ -102,9 +255,10 @@ export function normalizeLaunchChain(
 export function reorderLaunchChain(
   chain: readonly PriorityTierEntry[],
   fromIndex: number,
-  toIndex: number
+  toIndex: number,
+  eligibility?: ColabEligibility | null
 ): PriorityTierEntry[] {
-  const list = normalizeLaunchChain(chain)
+  const list = normalizeLaunchChain(chain, eligibility)
   if (
     fromIndex < 0 ||
     fromIndex >= list.length ||
@@ -121,9 +275,10 @@ export function reorderLaunchChain(
 
 export function toggleTierInChain(
   chain: readonly PriorityTierEntry[],
-  tierId: GpuTierId
+  tierId: GpuTierId,
+  eligibility?: ColabEligibility | null
 ): { chain: PriorityTierEntry[]; changed: boolean; reason?: 'min_one' } {
-  const list = normalizeLaunchChain(chain)
+  const list = normalizeLaunchChain(chain, eligibility)
   const target = list.find((item) => item.id === tierId)
   if (!target) return { chain: list, changed: false }
 
@@ -142,9 +297,14 @@ export function toggleTierInChain(
 
 export function getEnabledTierIds(
   chain: readonly PriorityTierEntry[],
-  ineligibleGpus: readonly string[] = []
+  ineligibleOrEligibility: readonly string[] | ColabEligibility | null = []
 ): GpuTierId[] {
-  const blocked = new Set(ineligibleGpus.map((g) => g.toUpperCase()))
+  if (ineligibleOrEligibility && !Array.isArray(ineligibleOrEligibility)) {
+    return normalizeLaunchChain(chain, ineligibleOrEligibility)
+      .filter((entry) => entry.enabled)
+      .map((entry) => entry.id)
+  }
+  const blocked = new Set((ineligibleOrEligibility ?? []).map((g) => g.toUpperCase()))
   return normalizeLaunchChain(chain)
     .filter((entry) => entry.enabled && !blocked.has(GPU_TIERS[entry.id].apiKey))
     .map((entry) => entry.id)
@@ -152,9 +312,18 @@ export function getEnabledTierIds(
 
 export function filterEligibleTiers(
   tiers: readonly string[],
-  ineligibleGpus: readonly string[] = []
+  ineligibleOrEligibility: readonly string[] | ColabEligibility | null = []
 ): GpuTierSpec[] {
-  const blocked = new Set(ineligibleGpus.map((g) => g.toUpperCase()))
+  const isEligibilityObj = Boolean(ineligibleOrEligibility) && !Array.isArray(ineligibleOrEligibility)
+  const allowedSet = isEligibilityObj
+    ? new Set<GpuTierId>(getUnlockedTierIds(ineligibleOrEligibility as ColabEligibility))
+    : null
+  const blocked = new Set(
+    (isEligibilityObj
+      ? (ineligibleOrEligibility as ColabEligibility).ineligibleGpus
+      : (ineligibleOrEligibility as readonly string[] | null) ?? []
+    ).map((g) => g.toUpperCase())
+  )
   const out: GpuTierSpec[] = []
   const seen = new Set<GpuTierId>()
   for (const raw of tiers) {
@@ -162,6 +331,7 @@ export function filterEligibleTiers(
     if (!id || seen.has(id)) continue
     const spec = GPU_TIERS[id]
     if (blocked.has(spec.apiKey)) continue
+    if (allowedSet && !allowedSet.has(id)) continue
     seen.add(id)
     out.push(spec)
   }

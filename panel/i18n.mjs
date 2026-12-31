@@ -48,6 +48,7 @@ const MESSAGES = {
     'idle.badge': 'Standby',
 
     'launching.titleLadder': 'Allocating GPU…',
+    'launching.titleLadderAccel': 'Allocating Runtime…',
     'launching.titleSingle': 'Allocating {tier} · {vram}…',
     'launching.cancel': 'Cancel',
     'launching.stepSkipCapacity': 'Full',
@@ -78,12 +79,12 @@ const MESSAGES = {
     'launch.ctaLaunchingLadder': 'Launching ({tier})…',
     'launch.ctaLaunchingSingle': 'Launching {tier}…',
     'launch.orderBtn': 'Order',
-    'launch.noEnabled': 'Enable at least 1 GPU in Order',
+    'launch.noEnabled': 'Enable at least 1 accelerator in Order',
 
     'reorder.title': 'Launch Priority',
-    'reorder.sub': 'Automatically falls back in order',
+    'reorder.sub': 'Enable accelerators and drag to set fallback order',
     'reorder.done': 'Done',
-    'reorder.minOne': 'Keep at least one GPU enabled',
+    'reorder.minOne': 'Keep at least one accelerator enabled',
 
     'settings.title': 'Settings',
     'settings.done': 'Done',
@@ -119,7 +120,7 @@ const MESSAGES = {
     'toast.launched': 'Launch finished',
     'toast.launchCancelled': 'Launch cancelled',
     'toast.cleared': 'Records cleared',
-    'toast.minOne': 'Keep at least 1 GPU enabled',
+    'toast.minOne': 'Keep at least 1 accelerator enabled',
     'toast.saved': 'Saved',
 
     'time.justNow': 'just now',
@@ -168,6 +169,7 @@ const MESSAGES = {
     'idle.badge': '待命',
 
     'launching.titleLadder': '正在分配 GPU…',
+    'launching.titleLadderAccel': '正在分配加速卡…',
     'launching.titleSingle': '正在分配 {tier} · {vram}…',
     'launching.cancel': '取消',
     'launching.stepSkipCapacity': '无货',
@@ -201,9 +203,9 @@ const MESSAGES = {
     'launch.noEnabled': '请先在顺位中启用至少一张卡',
 
     'reorder.title': '调整开卡顺位',
-    'reorder.sub': '按顺序自动顺延尝试',
+    'reorder.sub': '选择常用加速卡，拖拽调整自动顺延顺序',
     'reorder.done': '完成',
-    'reorder.minOne': '至少保留 1 张开启的显卡',
+    'reorder.minOne': '至少保留 1 张开启的加速卡',
 
     'settings.title': '设置',
     'settings.done': '完成',
@@ -239,7 +241,7 @@ const MESSAGES = {
     'toast.launched': '开卡流程已完成',
     'toast.launchCancelled': '已取消开卡',
     'toast.cleared': '已清空记录',
-    'toast.minOne': '至少保留 1 张显卡',
+    'toast.minOne': '至少保留 1 张加速卡',
     'toast.saved': '已保存',
 
     'time.justNow': '刚刚',

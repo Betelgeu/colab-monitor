@@ -97,7 +97,7 @@ Colab Monitor separates the three runtime lifecycles with distinct color tempera
 | State | Header Pill | Instance Card Grammar | Motion |
 |---|---|---|---|
 | **1. Idle (`未连接`)** | Muted gray dot + `未连接` / `Idle` | Recessed surface (`--cm-idle-bg`) + `1px dashed` border (`--cm-idle-border`), hollow gray ring + `待命` badge; no SSH/Web/Stop actions | Static / zero visual noise |
-| **2. Launching (`开卡中`)** | Amber pulsing dot + `开卡中` / `Launching` | **Motion 1 (Amber Breathing + Step-by-Step Ladder)**: `1.5px` warm amber border (`--cm-amber-border`), subtle amber top gradient (`--cm-amber-card-bg`), slow shimmer sweep (`2.8s`), dual-ring amber beacon (`1.6s`), live `MM:SS` timer, clickable `取消` button, 4-tier stepper (`skip` / `active` / `pending`), and sweeping indeterminate amber progress track (`1.5s`) | `cm-amber-shimmer`, `cm-ping-soft`, `cm-step-breathe`, `cm-sweep-indet`, `cm-cta-spinner` |
+| **2. Launching (`开卡中`)** | Amber pulsing dot + `开卡中` / `Launching` | **Motion 1 (Amber Breathing + Step-by-Step Ladder)**: `1.5px` warm amber border (`--cm-amber-border`), subtle amber top gradient (`--cm-amber-card-bg`), slow shimmer sweep (`2.8s`), dual-ring amber beacon (`1.6s`), live `MM:SS` timer, clickable `取消` button, adaptive multi-tier stepper (`skip` / `active` / `pending`, single-row up to 5 tiers or compact 2-row grid for 6–7), and sweeping indeterminate amber progress track (`1.5s`) | `cm-amber-shimmer`, `cm-ping-soft`, `cm-step-breathe`, `cm-sweep-indet`, `cm-cta-spinner` |
 | **3. Connected (`运行中`)** | Emerald pulsing dot + `运行中 · <rate>/h` | `1.5px` emerald border (`--cm-green-border`), subtle emerald top mist (`--cm-green-card-bg`), dual-ring green beacon (`2.2s`), `已连接` pill, live GPU utilization/VRAM/uptime + right-aligned hourly rate, `4px` utilization progress bar, and `终端 SSH` / `打开网页` / coral-red tinted `停止` | Subtle green beacon pulse (`2.2s`) |
 
 - **Base Grid**: Strict `4px / 8px` spacing scale (`--cm-space-1: 4px`, `--cm-space-2: 8px`, `--cm-space-3: 12px`, `--cm-space-4: 16px`).
@@ -120,3 +120,14 @@ Colab Monitor separates the three runtime lifecycles with distinct color tempera
   - **Inner fill height**: Proportional to CU-weighted average GPU utilization (`0%–100%`) growing upward from the bottom of the capsule.
   - **Semantic fill color**: Emerald green (`--cm-green`) when `utilPct >= 50%`; muted gray (`--cm-low-util`) when `utilPct < 50%`.
   - **Diagnostic payoff**: A tall outer shell with a shallow gray inner fill instantly exposes empty GPU burn ("壳高水浅").
+
+---
+
+## 6. Dynamic Accelerator Catalog & 380px Restraint
+
+- **Account-aware catalog**: Reads the latest `eligibleGpus` and `eligibleTpus` from `~/.config/colab-cli/colab.log` (gracefully falling back to `H100 / G4 / A100 / L4 / T4` + `TPU v6e / v5e` when absent).
+- **Subtractive main canvas**:
+  - The **Order (`⇅ 顺位`)** bottom sheet acts as both the priority sorter and the full unlocked accelerator pool (5 GPUs enabled by default: `H100 → G4 → A100 → L4 → T4`; `TPU v6e` / `TPU v5e` default to OFF so they never hijack GPU fallback unless explicitly enabled).
+  - The main Quick Launch chip strip renders only enabled accelerators (single equal-width 5-column row at 360–380px; auto-wraps to a balanced 2-row grid when 6–7 are enabled).
+  - The **Launch Success Rate** filter strip spans a dedicated full-width segmented control directly beneath the card title so `All / H100 / G4 / A100 / L4 / T4` stays balanced with zero collision in both Chinese and English.
+  - The Order sheet constrains `.cm-reorder-list` with a scrollable `max-height` inside a flex-column sheet so the bottom primary launch CTA is never pushed off-screen.

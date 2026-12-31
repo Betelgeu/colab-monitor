@@ -58,6 +58,8 @@ jobs:
             DEFAULT_LAUNCH_CHAIN,
             filterEligibleTiers,
             getEnabledTierIds,
+            GPU_TIERS,
+            normalizeLaunchChain,
             reorderLaunchChain,
             summarizeAvailabilityByHour,
             toggleTierInChain
@@ -113,15 +115,27 @@ jobs:
           const rollups = upsertDailyUsage(upsertDailyUsage([], pts[0], now), pts[1], now)
           assert.equal(buildEfficiencySeries({ dailyUsage: rollups, range: '30D', nowMs: now }).totalCu, 40)
 
-          // Reorder & toggle validation
+          // Reorder, migration & toggle validation
+          assert.deepEqual(GPU_TIERS.H100.args, ['--gpu', 'H100'])
+          assert.deepEqual(GPU_TIERS.V6E1.args, ['--tpu', 'V6E1'])
+          assert.deepEqual(GPU_TIERS.V5E1.args, ['--tpu', 'V5E1'])
+          const migrated = normalizeLaunchChain([
+            { id: 'G4', enabled: true },
+            { id: 'A100', enabled: true },
+            { id: 'L4', enabled: true },
+            { id: 'T4', enabled: false }
+          ])
+          assert.deepEqual(getEnabledTierIds(migrated), ['H100', 'G4', 'A100', 'L4'])
+          assert.equal(migrated.find((e) => e.id === 'V6E1')?.enabled, false)
           const reordered = reorderLaunchChain(DEFAULT_LAUNCH_CHAIN, 1, 0)
-          assert.equal(reordered[0].id, 'A100')
+          assert.equal(reordered[0].id, 'G4')
           let chain = DEFAULT_LAUNCH_CHAIN
           chain = toggleTierInChain(chain, 'T4').chain
           chain = toggleTierInChain(chain, 'L4').chain
           chain = toggleTierInChain(chain, 'A100').chain
-          assert.equal(toggleTierInChain(chain, 'G4').changed, false)
-          assert.deepEqual(getEnabledTierIds(chain), ['G4'])
+          chain = toggleTierInChain(chain, 'G4').chain
+          assert.equal(toggleTierInChain(chain, 'H100').changed, false)
+          assert.deepEqual(getEnabledTierIds(chain), ['H100'])
 
           // Availability & health
           assert.equal(summarizeAvailabilityByHour([{ at: 1, hour: 3, tier: 'A100-80', outcome: 'ok' }], 'A100')[3].rate, 1)

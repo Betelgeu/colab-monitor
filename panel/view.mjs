@@ -1,5 +1,5 @@
 // Apple Precision HTML View for Colab Monitor (Three-State Visual + Motion 1).
-import { buildEfficiencySeries, summarizeAvailability24h } from './charts.mjs'
+import { buildEfficiencySeries, normalizeTierKey, summarizeAvailability24h } from './charts.mjs'
 import {
   formatDuration,
   formatElapsedTimer,
@@ -9,14 +9,80 @@ import {
   t
 } from './i18n.mjs'
 
-const GPU_CATALOG = {
-  G4: { id: 'G4', apiKey: 'G4', label: 'G4', vram: '96G', rate: '15.0/h' },
-  A100: { id: 'A100', apiKey: 'A100', label: 'A100', vram: '80G', rate: '11.7/h' },
-  L4: { id: 'L4', apiKey: 'L4', label: 'L4', vram: '24G', rate: '2.2/h' },
-  T4: { id: 'T4', apiKey: 'T4', label: 'T4', vram: '16G', rate: '1.2/h' }
+const ACCEL_CATALOG = {
+  H100: {
+    id: 'H100',
+    apiKey: 'H100',
+    kind: 'gpu',
+    label: 'H100',
+    shortLabel: 'H100',
+    vram: '80G',
+    rate: '~18.1/h',
+    defaultEnabled: true
+  },
+  G4: {
+    id: 'G4',
+    apiKey: 'G4',
+    kind: 'gpu',
+    label: 'G4',
+    shortLabel: 'G4',
+    vram: '96G',
+    rate: '~15.0/h',
+    defaultEnabled: true
+  },
+  A100: {
+    id: 'A100',
+    apiKey: 'A100',
+    kind: 'gpu',
+    label: 'A100',
+    shortLabel: 'A100',
+    vram: '80G',
+    rate: '~11.7/h',
+    defaultEnabled: true
+  },
+  L4: {
+    id: 'L4',
+    apiKey: 'L4',
+    kind: 'gpu',
+    label: 'L4',
+    shortLabel: 'L4',
+    vram: '24G',
+    rate: '~2.2/h',
+    defaultEnabled: true
+  },
+  T4: {
+    id: 'T4',
+    apiKey: 'T4',
+    kind: 'gpu',
+    label: 'T4',
+    shortLabel: 'T4',
+    vram: '16G',
+    rate: '~1.2/h',
+    defaultEnabled: true
+  },
+  V6E1: {
+    id: 'V6E1',
+    apiKey: 'V6E1',
+    kind: 'tpu',
+    label: 'TPU v6e',
+    shortLabel: 'v6e',
+    vram: '32G HBM',
+    rate: '~4.1/h',
+    defaultEnabled: false
+  },
+  V5E1: {
+    id: 'V5E1',
+    apiKey: 'V5E1',
+    kind: 'tpu',
+    label: 'TPU v5e',
+    shortLabel: 'v5e',
+    vram: '16G HBM',
+    rate: '~2.9/h',
+    defaultEnabled: false
+  }
 }
 
-const GPU_ORDER_KEYS = ['G4', 'A100', 'L4', 'T4']
+const ACCEL_ORDER_KEYS = ['H100', 'G4', 'A100', 'L4', 'T4', 'V6E1', 'V5E1']
 
 const ICONS = {
   refresh:
@@ -39,30 +105,79 @@ function esc(value) {
     .replaceAll('"', '&quot;')
 }
 
-function normalizeChain(chain) {
+function getUnlockedIds(eligibility) {
+  const gpus = Array.isArray(eligibility?.eligibleGpus) ? eligibility.eligibleGpus : []
+  const tpus = Array.isArray(eligibility?.eligibleTpus) ? eligibility.eligibleTpus : []
+  const ineligible = Array.isArray(eligibility?.ineligibleGpus) ? eligibility.ineligibleGpus : []
+  const hasExplicit = gpus.length > 0 || tpus.length > 0
+  const sourceList = hasExplicit ? [...gpus, ...tpus] : ACCEL_ORDER_KEYS
+  const blocked = new Set(ineligible.map((g) => normalizeTierKey(g)))
+  const unlocked = new Set()
+
+  for (const raw of sourceList) {
+    const id = normalizeTierKey(raw)
+    if (!ACCEL_CATALOG[id]) continue
+    if (blocked.has(id) || blocked.has(ACCEL_CATALOG[id].apiKey)) continue
+    unlocked.add(id)
+  }
+
+  const ordered = ACCEL_ORDER_KEYS.filter((id) => unlocked.has(id))
+  return ordered.length > 0 ? ordered : [...ACCEL_ORDER_KEYS]
+}
+
+function normalizeChain(chain, eligibility) {
+  const allowedIds = getUnlockedIds(eligibility)
+  const allowedSet = new Set(allowedIds)
   const out = []
   const seen = new Set()
+
   if (Array.isArray(chain)) {
     for (const item of chain) {
-      if (!item || !GPU_CATALOG[item.id] || seen.has(item.id)) continue
-      seen.add(item.id)
-      out.push({ id: item.id, enabled: item.enabled !== false })
+      if (!item || typeof item.id !== 'string') continue
+      const id = normalizeTierKey(item.id)
+      if (!ACCEL_CATALOG[id] || !allowedSet.has(id) || seen.has(id)) continue
+      seen.add(id)
+      out.push({ id, enabled: item.enabled !== false })
     }
   }
-  for (const id of GPU_ORDER_KEYS) {
-    if (!seen.has(id)) out.push({ id, enabled: true })
+
+  const canonicalRank = (id) => ACCEL_ORDER_KEYS.indexOf(id)
+
+  for (const id of allowedIds) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    const spec = ACCEL_CATALOG[id]
+    const entry = { id, enabled: spec.defaultEnabled }
+    if (spec.kind === 'gpu') {
+      const targetRank = canonicalRank(id)
+      const insertAt = out.findIndex(
+        (existing) => ACCEL_CATALOG[existing.id].kind === 'tpu' || canonicalRank(existing.id) > targetRank
+      )
+      if (insertAt === -1) out.push(entry)
+      else out.splice(insertAt, 0, entry)
+    } else {
+      out.push(entry)
+    }
   }
-  if (!out.some((e) => e.enabled)) out[0].enabled = true
+
+  if (out.length > 0 && !out.some((e) => e.enabled)) {
+    const firstGpu = out.find((e) => ACCEL_CATALOG[e.id].kind === 'gpu')
+    if (firstGpu) firstGpu.enabled = true
+    else out[0].enabled = true
+  }
   return out
 }
 
 function formatHardwareTitle(session) {
   const hw = String(session.hardware ?? 'GPU').trim()
+  const tierId = normalizeTierKey(hw)
+  const spec = ACCEL_CATALOG[tierId]
+  const displayName = spec?.label ?? hw
   const vram =
     typeof session.vramTotalGb === 'number' && session.vramTotalGb > 0
       ? `${session.vramTotalGb}G`
-      : GPU_CATALOG[hw.toUpperCase()]?.vram ?? null
-  return vram ? `${hw} · ${vram}` : hw
+      : spec?.vram ?? null
+  return vram ? `${displayName} · ${vram}` : displayName
 }
 
 function buildColabNotebookFallbackUrl(endpoint) {
@@ -200,15 +315,15 @@ export function mountColabView(root, options = {}) {
 
   async function doLaunch() {
     if (!api || isLaunchingNow()) return
-    const chain = normalizeChain(state?.launchChain)
-    const tiers = selectedChip
-      ? [selectedChip]
-      : chain.filter((e) => e.enabled).map((e) => e.id)
+    const chain = normalizeChain(state?.launchChain, state?.eligibility)
+    const enabledIds = chain.filter((e) => e.enabled).map((e) => e.id)
+    const validSelected = selectedChip && enabledIds.includes(selectedChip) ? selectedChip : null
+    const tiers = validSelected ? [validSelected] : enabledIds
     if (tiers.length === 0) {
       showToast(t(lang(), 'launch.noEnabled'))
       return
     }
-    const mode = selectedChip ? 'single' : 'ladder'
+    const mode = validSelected ? 'single' : 'ladder'
     // Optimistically display launching state immediately before worker round-trip
     state = {
       ...state,
@@ -238,7 +353,10 @@ export function mountColabView(root, options = {}) {
   }
 
   async function commitLaunchChain(nextChain) {
-    const normalized = normalizeChain(nextChain)
+    const normalized = normalizeChain(nextChain, state?.eligibility)
+    if (selectedChip && !normalized.some((e) => e.id === selectedChip && e.enabled)) {
+      selectedChip = null
+    }
     state = { ...state, launchChain: normalized }
     render()
     if (api) {
@@ -249,7 +367,7 @@ export function mountColabView(root, options = {}) {
 
   function handleReorderMove(fromIdx, toIdx) {
     if (fromIdx === null || toIdx === null || fromIdx === toIdx) return
-    const list = normalizeChain(state?.launchChain)
+    const list = normalizeChain(state?.launchChain, state?.eligibility)
     if (fromIdx < 0 || fromIdx >= list.length || toIdx < 0 || toIdx >= list.length) return
     const [moved] = list.splice(fromIdx, 1)
     list.splice(toIdx, 0, moved)
@@ -257,7 +375,7 @@ export function mountColabView(root, options = {}) {
   }
 
   function handleToggleTier(tierId) {
-    const list = normalizeChain(state?.launchChain)
+    const list = normalizeChain(state?.launchChain, state?.eligibility)
     const target = list.find((e) => e.id === tierId)
     if (!target) return
     if (target.enabled && list.filter((e) => e.enabled).length <= 1) {
@@ -453,23 +571,43 @@ export function mountColabView(root, options = {}) {
   }
 
   function renderAvailabilityCard(l) {
+    const chain = normalizeChain(state.launchChain, state.eligibility)
+    const filterIds = []
+    const seen = new Set()
+
+    for (const entry of chain) {
+      if (entry.enabled && !seen.has(entry.id)) {
+        seen.add(entry.id)
+        filterIds.push(entry.id)
+      }
+    }
+
+    // Keep historical records inspectable even if a previously used accelerator is currently toggled off
+    for (const rec of Array.isArray(state.availability) ? state.availability : []) {
+      if (!rec || rec.outcome === 'entitlement') continue
+      const recTier = normalizeTierKey(rec.tier)
+      if (ACCEL_CATALOG[recTier] && !seen.has(recTier)) {
+        seen.add(recTier)
+        filterIds.push(recTier)
+      }
+    }
+
     const filters = [
       { id: 'ALL', label: t(l, 'avail.all') },
-      { id: 'G4', label: 'G4' },
-      { id: 'A100', label: 'A100' },
-      { id: 'L4', label: 'L4' },
-      { id: 'T4', label: 'T4' }
+      ...filterIds.map((id) => ({ id, label: ACCEL_CATALOG[id]?.shortLabel ?? id }))
     ]
-    const buckets = summarizeAvailability24h(state.availability, availFilter)
+
+    const activeFilter = filters.some((f) => f.id === availFilter) ? availFilter : 'ALL'
+    const buckets = summarizeAvailability24h(state.availability, activeFilter)
 
     return `<section class="cm-card">
-      <div class="cm-card-head cm-card-head--center">
+      <div class="cm-avail-head">
         <h2 class="cm-card-title">${esc(t(l, 'avail.title'))}</h2>
-        <div class="cm-seg cm-seg--compact" role="group" aria-label="${esc(t(l, 'avail.title'))}">
+        <div class="cm-seg cm-seg--full cm-seg--avail" role="group" aria-label="${esc(t(l, 'avail.title'))}">
           ${filters
             .map(
               (f) =>
-                `<button class="cm-seg-btn" data-act="set-avail" data-filter="${f.id}" aria-pressed="${availFilter === f.id}">${esc(f.label)}</button>`
+                `<button class="cm-seg-btn" data-act="set-avail" data-filter="${f.id}" aria-pressed="${activeFilter === f.id}">${esc(f.label)}</button>`
             )
             .join('')}
         </div>
@@ -501,39 +639,48 @@ export function mountColabView(root, options = {}) {
   }
 
   function renderLaunchingCard(l, lp, nowMs) {
-    const tiers = Array.isArray(lp.tiers) && lp.tiers.length > 0 ? lp.tiers : ['G4']
+    const tiers = Array.isArray(lp.tiers) && lp.tiers.length > 0 ? lp.tiers : ['H100']
     const skipped = lp.skippedTiers ?? {}
     const activeTier = lp.currentTier ?? tiers[0]
-    const activeSpec = GPU_CATALOG[activeTier] ?? { label: activeTier, vram: '' }
+    const activeSpec = ACCEL_CATALOG[activeTier] ?? {
+      label: activeTier,
+      shortLabel: activeTier,
+      vram: ''
+    }
     const isSingle = lp.mode === 'single' || tiers.length === 1
+    const hasTpu = tiers.some((id) => ACCEL_CATALOG[id]?.kind === 'tpu')
     const elapsedText = formatElapsedTimer(nowMs - (lp.startedAt ?? nowMs))
     const stepIdx = Math.max(1, tiers.indexOf(activeTier) + 1)
 
     const titleText = isSingle
       ? t(l, 'launching.titleSingle', { tier: activeSpec.label, vram: activeSpec.vram })
-      : t(l, 'launching.titleLadder')
+      : t(l, hasTpu ? 'launching.titleLadderAccel' : 'launching.titleLadder')
 
-    const stepperHtml = `<div class="cm-stepper" style="grid-template-columns:repeat(${tiers.length},minmax(0,1fr))">
+    const stepperCols = tiers.length <= 5 ? tiers.length : tiers.length === 6 ? 3 : 4
+    const denseCls = tiers.length >= 5 ? ' cm-stepper--dense' : ''
+
+    const stepperHtml = `<div class="cm-stepper${denseCls}" style="grid-template-columns:repeat(${stepperCols},minmax(0,1fr))">
       ${tiers
         .map((tierId) => {
+          const spec = ACCEL_CATALOG[tierId]
+          const stepLabel = spec?.shortLabel ?? tierId
           const skipReason = skipped[tierId]
           const isCurrent = !skipReason && activeTier === tierId
           if (skipReason) {
             return `<div class="cm-step cm-step--skip">
-              <span>✕ <span class="cm-step-name">${esc(tierId)}</span></span>
+              <span>✕ <span class="cm-step-name">${esc(stepLabel)}</span></span>
               <small>${esc(skipReasonLabel(l, skipReason))}</small>
             </div>`
           }
           if (isCurrent) {
-            const spec = GPU_CATALOG[tierId]
-            const name = isSingle && spec ? `${spec.label} · ${spec.vram}` : tierId
+            const name = isSingle && spec ? `${spec.label} · ${spec.vram}` : stepLabel
             return `<div class="cm-step cm-step--active">
               <span>${esc(name)}</span>
               <small>${esc(isSingle ? t(l, 'launching.stepSingleActive') : t(l, 'launching.stepActive'))}</small>
             </div>`
           }
           return `<div class="cm-step">
-            <span>${esc(tierId)}</span>
+            <span>${esc(stepLabel)}</span>
             <small>${esc(t(l, 'launching.stepPending'))}</small>
           </div>`
         })
@@ -667,30 +814,34 @@ export function mountColabView(root, options = {}) {
   }
 
   function renderLaunchActionRow(l, inSheet = false) {
-    const chain = normalizeChain(state.launchChain)
+    const chain = normalizeChain(state.launchChain, state.eligibility)
     const enabledIds = chain.filter((e) => e.enabled).map((e) => e.id)
+    const validSelected = selectedChip && enabledIds.includes(selectedChip) ? selectedChip : null
     const lp = getLaunchProgress()
     const isLaunching = lp?.active === true
+    const formatChainLabels = (ids) =>
+      ids.map((id) => ACCEL_CATALOG[id]?.shortLabel ?? id).join(' → ')
 
     let ctaMain = ''
     let ctaSub = ''
     let iconHtml = ICONS.bolt
 
     if (isLaunching) {
-      const curTier = lp.currentTier ?? enabledIds[0] ?? 'GPU'
+      const curTierId = lp.currentTier ?? enabledIds[0]
+      const curLabel = curTierId ? (ACCEL_CATALOG[curTierId]?.label ?? curTierId) : 'GPU'
       iconHtml = '<span class="cm-cta-spinner" aria-hidden="true"></span>'
       ctaMain =
         lp.mode === 'single'
-          ? t(l, 'launch.ctaLaunchingSingle', { tier: curTier })
-          : t(l, 'launch.ctaLaunchingLadder', { tier: curTier })
-      ctaSub = (lp.tiers?.length ? lp.tiers : enabledIds).join(' → ')
-    } else if (selectedChip && GPU_CATALOG[selectedChip] && !inSheet) {
-      const spec = GPU_CATALOG[selectedChip]
+          ? t(l, 'launch.ctaLaunchingSingle', { tier: curLabel })
+          : t(l, 'launch.ctaLaunchingLadder', { tier: curLabel })
+      ctaSub = formatChainLabels(lp.tiers?.length ? lp.tiers : enabledIds)
+    } else if (validSelected && ACCEL_CATALOG[validSelected] && !inSheet) {
+      const spec = ACCEL_CATALOG[validSelected]
       ctaMain = t(l, 'launch.ctaSingle', { tier: spec.label })
       ctaSub = t(l, 'launch.singleSub', { vram: spec.vram, rate: spec.rate })
     } else {
       ctaMain = t(l, 'launch.ctaAuto')
-      ctaSub = enabledIds.join(' → ')
+      ctaSub = formatChainLabels(enabledIds)
     }
 
     const orderAct = inSheet ? 'close-overlay' : 'open-reorder'
@@ -709,7 +860,8 @@ export function mountColabView(root, options = {}) {
   }
 
   function renderQuickLaunchCard(l) {
-    const ineligible = new Set((state.eligibility?.ineligibleGpus ?? []).map((g) => g.toUpperCase()))
+    const chain = normalizeChain(state.launchChain, state.eligibility)
+    const enabledEntries = chain.filter((e) => e.enabled)
     const lp = getLaunchProgress()
     const isLaunching = lp?.active === true
     const launchMsg =
@@ -717,14 +869,20 @@ export function mountColabView(root, options = {}) {
         ? `<div class="cm-launch-msg">${esc(lp.message)}</div>`
         : ''
 
+    const count = enabledEntries.length
+    const cols = count <= 5 ? Math.max(1, count) : count === 6 ? 3 : 4
+    const denseCls = cols === 5 ? ' cm-gpu-chips--dense' : ''
+
     return `<section class="cm-card">
-      <div class="cm-gpu-chips" role="group">
-        ${GPU_ORDER_KEYS.map((id) => {
-          const spec = GPU_CATALOG[id]
-          const locked = ineligible.has(spec.apiKey)
-          const selected = selectedChip === id && !locked && !isLaunching
-          return `<button class="cm-gpu-chip" data-act="toggle-chip" data-tier="${id}" aria-pressed="${selected}" ${locked || isLaunching ? 'disabled' : ''}>${esc(spec.label)}</button>`
-        }).join('')}
+      <div class="cm-gpu-chips${denseCls}" style="grid-template-columns:repeat(${cols},minmax(0,1fr))" role="group">
+        ${enabledEntries
+          .map((entry) => {
+            const spec = ACCEL_CATALOG[entry.id]
+            const selected = selectedChip === entry.id && !isLaunching
+            const tpuCls = spec.kind === 'tpu' ? ' cm-gpu-chip--tpu' : ''
+            return `<button class="cm-gpu-chip${tpuCls}" data-act="toggle-chip" data-tier="${entry.id}" aria-pressed="${selected}" ${isLaunching ? 'disabled' : ''}>${esc(spec.label)}</button>`
+          })
+          .join('')}
       </div>
       ${renderLaunchActionRow(l, false)}
       ${launchMsg}
@@ -733,7 +891,7 @@ export function mountColabView(root, options = {}) {
 
   function renderReorderSheet(l) {
     if (activeOverlay !== 'reorder') return ''
-    const chain = normalizeChain(state.launchChain)
+    const chain = normalizeChain(state.launchChain, state.eligibility)
 
     return `<div class="cm-scrim" data-act="scrim-close">
       <div class="cm-sheet" role="dialog" aria-modal="true" aria-label="${esc(t(l, 'reorder.title'))}">
@@ -748,7 +906,7 @@ export function mountColabView(root, options = {}) {
         <div class="cm-reorder-list" data-reorder-list>
           ${chain
             .map((entry, idx) => {
-              const spec = GPU_CATALOG[entry.id]
+              const spec = ACCEL_CATALOG[entry.id]
               const rowCls = [
                 'cm-reorder-row',
                 !entry.enabled ? 'cm-reorder-row--disabled' : '',

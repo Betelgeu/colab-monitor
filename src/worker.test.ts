@@ -4,11 +4,16 @@ import { formatDuration, formatElapsedTimer, formatRelativeTime, resolveLang, t 
 import {
   buildColabNotebookUrl,
   classifyAllocError,
+  DEFAULT_ELIGIBILITY,
   DEFAULT_LAUNCH_CHAIN,
   filterEligibleTiers,
   getEnabledTierIds,
+  getUnlockedTierIds,
+  GPU_TIERS,
   normalizeLaunchChain,
+  normalizeTierId,
   reorderLaunchChain,
+  resolveEffectiveEligibility,
   summarizeAvailabilityByHour,
   toggleTierInChain,
   updateIdleTracker
@@ -276,38 +281,145 @@ test('24h launch success rate filters per GPU including legacy A100-80/40 normal
   assert.equal(l4[18].tone, 'low')
 })
 
-test('priority reorder & toggle validation enforces at least 1 enabled GPU', () => {
+test('priority reorder & toggle validation enforces at least 1 enabled accelerator', () => {
+  // Default chain enables all 5 GPUs in H100 -> G4 -> A100 -> L4 -> T4 order and keeps TPUs disabled
+  assert.deepEqual(getEnabledTierIds(DEFAULT_LAUNCH_CHAIN), ['H100', 'G4', 'A100', 'L4', 'T4'])
+  assert.equal(DEFAULT_LAUNCH_CHAIN.find((e) => e.id === 'V6E1')?.enabled, false)
+  assert.equal(DEFAULT_LAUNCH_CHAIN.find((e) => e.id === 'V5E1')?.enabled, false)
+
   const moved = reorderLaunchChain(DEFAULT_LAUNCH_CHAIN, 2, 0)
   assert.deepEqual(
     moved.map((e) => e.id),
-    ['L4', 'G4', 'A100', 'T4']
+    ['A100', 'H100', 'G4', 'L4', 'T4', 'V6E1', 'V5E1']
   )
 
-  // Disable T4 -> G4, A100, L4 remain enabled
+  // Disable T4, L4, A100, G4 -> only H100 left
   const step1 = toggleTierInChain(DEFAULT_LAUNCH_CHAIN, 'T4')
   assert.equal(step1.changed, true)
-  assert.deepEqual(getEnabledTierIds(step1.chain), ['G4', 'A100', 'L4'])
+  assert.deepEqual(getEnabledTierIds(step1.chain), ['H100', 'G4', 'A100', 'L4'])
 
-  // Disable L4 and A100 -> only G4 left
   const step2 = toggleTierInChain(step1.chain, 'L4')
   const step3 = toggleTierInChain(step2.chain, 'A100')
-  assert.deepEqual(getEnabledTierIds(step3.chain), ['G4'])
+  const step4 = toggleTierInChain(step3.chain, 'G4')
+  assert.deepEqual(getEnabledTierIds(step4.chain), ['H100'])
 
-  // Disabling final GPU G4 MUST be blocked
-  const blocked = toggleTierInChain(step3.chain, 'G4')
+  // Disabling final accelerator H100 MUST be blocked
+  const blocked = toggleTierInChain(step4.chain, 'H100')
   assert.equal(blocked.changed, false)
   assert.equal(blocked.reason, 'min_one')
-  assert.deepEqual(getEnabledTierIds(blocked.chain), ['G4'])
+  assert.deepEqual(getEnabledTierIds(blocked.chain), ['H100'])
+
+  // Enabling TPU v6e adds it to enabled launch order
+  const withTpu = toggleTierInChain(DEFAULT_LAUNCH_CHAIN, 'V6E1')
+  assert.equal(withTpu.changed, true)
+  assert.deepEqual(getEnabledTierIds(withTpu.chain), ['H100', 'G4', 'A100', 'L4', 'T4', 'V6E1'])
 
   // Corrupted all-disabled input is normalized so first GPU is enabled
   const repaired = normalizeLaunchChain([
+    { id: 'H100', enabled: false },
     { id: 'G4', enabled: false },
     { id: 'A100', enabled: false },
     { id: 'L4', enabled: false },
-    { id: 'T4', enabled: false }
+    { id: 'T4', enabled: false },
+    { id: 'V6E1', enabled: false },
+    { id: 'V5E1', enabled: false }
   ])
   assert.equal(repaired.filter((e) => e.enabled).length, 1)
-  assert.equal(repaired[0].id, 'G4')
+  assert.equal(repaired[0].id, 'H100')
+})
+
+test('migrates legacy 4-GPU chains cleanly and respects dynamic colab.log eligibility', () => {
+  // 1) Parse latest eligibleGpus / eligibleTpus line from colab.log
+  const multiLineLog = [
+    '2026-12-30 10:00:00 - DEBUG - old payload',
+    '{"currentBalance":100,"eligibleGpus":["L4","T4"],"eligibleTpus":[]}',
+    '2026-12-31 14:55:00 - DEBUG - latest payload',
+    '{"currentBalance":954.51,"consumptionRateHourly":0,"assignmentsCount":0,"eligibleGpus":["H100","G4","A100","L4","T4"],"eligibleTpus":["V6E1","V5E1"]}'
+  ].join('\n')
+  const parsed = parseColabLogMetadata(multiLineLog)
+  assert.deepEqual(parsed.eligibility, {
+    eligibleGpus: ['H100', 'G4', 'A100', 'L4', 'T4'],
+    ineligibleGpus: [],
+    eligibleTpus: ['V6E1', 'V5E1']
+  })
+
+  // Fallback when colab.log has no eligibility records yet
+  assert.equal(parseColabLogMetadata('no json here\n').eligibility, null)
+  assert.deepEqual(resolveEffectiveEligibility(null), DEFAULT_ELIGIBILITY)
+
+  // 2) Legacy 4-card user-customized chain migrates smoothly:
+  // preserves custom order (A100 -> G4 -> L4) and disabled T4, inserts H100 enabled, appends TPUs disabled
+  const legacyCustom = [
+    { id: 'A100' as const, enabled: true },
+    { id: 'G4' as const, enabled: true },
+    { id: 'L4' as const, enabled: true },
+    { id: 'T4' as const, enabled: false }
+  ]
+  const migrated = normalizeLaunchChain(legacyCustom, parsed.eligibility)
+  assert.deepEqual(
+    migrated.map((e) => `${e.id}:${e.enabled ? 'on' : 'off'}`),
+    ['H100:on', 'A100:on', 'G4:on', 'L4:on', 'T4:off', 'V6E1:off', 'V5E1:off']
+  )
+
+  // Once H100 is explicitly disabled or moved by user, migration respects it
+  const userMovedH100 = normalizeLaunchChain(
+    [
+      { id: 'G4', enabled: true },
+      { id: 'H100', enabled: false },
+      { id: 'A100', enabled: true },
+      { id: 'L4', enabled: true },
+      { id: 'T4', enabled: true }
+    ],
+    parsed.eligibility
+  )
+  assert.deepEqual(getEnabledTierIds(userMovedH100, parsed.eligibility), ['G4', 'A100', 'L4', 'T4'])
+  assert.equal(userMovedH100[1].id, 'H100')
+  assert.equal(userMovedH100[1].enabled, false)
+
+  // 3) Account-restricted eligibility only exposes unlocked accelerators
+  const restricted = {
+    eligibleGpus: ['A100', 'L4', 'T4'],
+    ineligibleGpus: ['H100', 'G4'],
+    eligibleTpus: ['V5E1']
+  }
+  assert.deepEqual(getUnlockedTierIds(restricted), ['A100', 'L4', 'T4', 'V5E1'])
+  const restrictedChain = normalizeLaunchChain(undefined, restricted)
+  assert.deepEqual(
+    restrictedChain.map((e) => `${e.id}:${e.enabled ? 'on' : 'off'}`),
+    ['A100:on', 'L4:on', 'T4:on', 'V5E1:off']
+  )
+
+  // 4) CLI arguments for H100 GPU and TPU V6E1 / V5E1
+  assert.deepEqual(GPU_TIERS.H100.args, ['--gpu', 'H100'])
+  assert.deepEqual(GPU_TIERS.G4.args, ['--gpu', 'G4'])
+  assert.deepEqual(GPU_TIERS.A100.args, ['--gpu', 'A100', '--high-mem'])
+  assert.deepEqual(GPU_TIERS.L4.args, ['--gpu', 'L4'])
+  assert.deepEqual(GPU_TIERS.T4.args, ['--gpu', 'T4'])
+  assert.deepEqual(GPU_TIERS.V6E1.args, ['--tpu', 'V6E1'])
+  assert.deepEqual(GPU_TIERS.V5E1.args, ['--tpu', 'V5E1'])
+  assert.equal(GPU_TIERS.V6E1.label, 'TPU v6e')
+  assert.equal(GPU_TIERS.V5E1.label, 'TPU v5e')
+  assert.equal(normalizeTierId('TPU v6e'), 'V6E1')
+  assert.equal(normalizeTierId('TPU-V5E1'), 'V5E1')
+  assert.equal(normalizeTierId('H100'), 'H100')
+
+  const eligibleArgs = filterEligibleTiers(['H100', 'V6E1', 'V5E1'], parsed.eligibility).map((t) => ({
+    id: t.id,
+    args: t.args
+  }))
+  assert.deepEqual(eligibleArgs, [
+    { id: 'H100', args: ['--gpu', 'H100'] },
+    { id: 'V6E1', args: ['--tpu', 'V6E1'] },
+    { id: 'V5E1', args: ['--tpu', 'V5E1'] }
+  ])
+
+  // Availability filtering supports H100 and TPU tiers
+  const availRecords = [
+    { at: 1, hour: 9, tier: 'H100', outcome: 'ok' as const },
+    { at: 2, hour: 9, tier: 'V6E1', outcome: 'capacity' as const }
+  ]
+  assert.equal(summarizeAvailability24h(availRecords, 'H100')[9].tone, 'high')
+  assert.equal(summarizeAvailability24h(availRecords, 'V6E1')[9].tone, 'low')
 })
 
 test('parses eligibility, computes health levels, classifies alloc errors, and resolves i18n', () => {
@@ -414,22 +526,34 @@ test('parses eligibility, computes health levels, classifies alloc errors, and r
   assert.equal(formatRelativeTime('en', 10_000, 15_000), 'just now')
 })
 
-test('launchCoordinator broadcasts step-by-step launchProgress and supports mid-flight cancel', async () => {
-  // 1) Ladder skips G4 (capacity) -> acquires A100 -> clears progress
+test('launchCoordinator broadcasts 5-GPU step-by-step launchProgress and supports mid-flight cancel', async () => {
+  // 1) 5-card ladder skips H100 (capacity) -> skips G4 (capacity) -> acquires A100 -> clears progress
   const coord = createLaunchCoordinator()
-  const events: Array<{ active: boolean; currentTier: string | null; skipped: Record<string, string | undefined> } | null> = []
+  const events: Array<{
+    active: boolean
+    tiers: string[]
+    currentTier: string | null
+    skipped: Record<string, string | undefined>
+  } | null> = []
 
   const res = await coord.run({
     mode: 'ladder',
-    tiers: ['G4', 'A100', 'L4', 'T4'],
+    tiers: ['H100', 'G4', 'A100', 'L4', 'T4'],
     startedAt: 1000,
     onProgress: (p) => {
       events.push(
-        p ? { active: p.active, currentTier: p.currentTier, skipped: { ...p.skippedTiers } } : null
+        p
+          ? {
+              active: p.active,
+              tiers: [...p.tiers],
+              currentTier: p.currentTier,
+              skipped: { ...p.skippedTiers }
+            }
+          : null
       )
     },
     tryTier: async (tier) => {
-      if (tier === 'G4') return { kind: 'skip', reason: 'capacity' }
+      if (tier === 'H100' || tier === 'G4') return { kind: 'skip', reason: 'capacity' }
       if (tier === 'A100') return { kind: 'ok' }
       return { kind: 'skip', reason: 'capacity' }
     }
@@ -439,9 +563,31 @@ test('launchCoordinator broadcasts step-by-step launchProgress and supports mid-
   assert.equal(res.cancelled, false)
   assert.equal(coord.isActive(), false)
   assert.deepEqual(events, [
-    { active: true, currentTier: 'G4', skipped: {} },
-    { active: true, currentTier: 'G4', skipped: { G4: 'capacity' } },
-    { active: true, currentTier: 'A100', skipped: { G4: 'capacity' } },
+    { active: true, tiers: ['H100', 'G4', 'A100', 'L4', 'T4'], currentTier: 'H100', skipped: {} },
+    {
+      active: true,
+      tiers: ['H100', 'G4', 'A100', 'L4', 'T4'],
+      currentTier: 'H100',
+      skipped: { H100: 'capacity' }
+    },
+    {
+      active: true,
+      tiers: ['H100', 'G4', 'A100', 'L4', 'T4'],
+      currentTier: 'G4',
+      skipped: { H100: 'capacity' }
+    },
+    {
+      active: true,
+      tiers: ['H100', 'G4', 'A100', 'L4', 'T4'],
+      currentTier: 'G4',
+      skipped: { H100: 'capacity', G4: 'capacity' }
+    },
+    {
+      active: true,
+      tiers: ['H100', 'G4', 'A100', 'L4', 'T4'],
+      currentTier: 'A100',
+      skipped: { H100: 'capacity', G4: 'capacity' }
+    },
     null
   ])
 
@@ -453,7 +599,7 @@ test('launchCoordinator broadcasts step-by-step launchProgress and supports mid-
 
   const runPromise = cancelCoord.run({
     mode: 'ladder',
-    tiers: ['G4', 'A100', 'L4'],
+    tiers: ['H100', 'G4', 'A100', 'L4', 'T4'],
     startedAt: 2000,
     onProgress: (p) => {
       cancelEvents.push(p ? p.currentTier : null)
@@ -469,7 +615,7 @@ test('launchCoordinator broadcasts step-by-step launchProgress and supports mid-
     }
   })
 
-  // Wait one microtask tick for tryTier('G4') to start, then cancel
+  // Wait one microtask tick for tryTier('H100') to start, then cancel
   await new Promise((r) => setTimeout(r, 5))
   assert.equal(cancelCoord.isActive(), true)
   assert.equal(cancelCoord.cancel(), true)
@@ -478,7 +624,7 @@ test('launchCoordinator broadcasts step-by-step launchProgress and supports mid-
   assert.equal(aborted, true)
   assert.equal(cancelRes.cancelled, true)
   assert.equal(cancelRes.acquiredTier, null)
-  assert.deepEqual(attempted, ['G4'])
+  assert.deepEqual(attempted, ['H100'])
   assert.equal(cancelEvents[cancelEvents.length - 1], null)
   assert.equal(cancelCoord.isActive(), false)
 })

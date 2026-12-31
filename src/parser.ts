@@ -171,24 +171,37 @@ export function parseColabLogMetadata(logText: string): {
 } {
   let eligibility: ColabEligibility | null = null
 
+  const dedupeStrings = (arr: unknown): string[] => {
+    if (!Array.isArray(arr)) return []
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const v of arr) {
+      if (typeof v !== 'string') continue
+      const clean = v.trim()
+      if (!clean) continue
+      const key = clean.toUpperCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(clean)
+    }
+    return out
+  }
+
   for (const rawLine of logText.split(/\r?\n/)) {
     const trimmed = rawLine.trim()
-    if (!trimmed.startsWith('{') || !trimmed.includes('eligibleGpus')) continue
+    if (!trimmed.includes('eligibleGpus') && !trimmed.includes('eligibleTpus')) continue
+    const jsonStart = trimmed.indexOf('{')
+    if (jsonStart === -1) continue
     try {
-      const obj = JSON.parse(trimmed) as {
+      const obj = JSON.parse(trimmed.slice(jsonStart)) as {
         eligibleGpus?: unknown
         ineligibleGpus?: unknown
         eligibleTpus?: unknown
       }
-      const eligibleGpus = Array.isArray(obj.eligibleGpus)
-        ? obj.eligibleGpus.filter((v): v is string => typeof v === 'string')
-        : []
-      const ineligibleGpus = Array.isArray(obj.ineligibleGpus)
-        ? obj.ineligibleGpus.filter((v): v is string => typeof v === 'string')
-        : []
-      const eligibleTpus = Array.isArray(obj.eligibleTpus)
-        ? obj.eligibleTpus.filter((v): v is string => typeof v === 'string')
-        : []
+      if (!Array.isArray(obj.eligibleGpus) && !Array.isArray(obj.eligibleTpus)) continue
+      const eligibleGpus = dedupeStrings(obj.eligibleGpus)
+      const ineligibleGpus = dedupeStrings(obj.ineligibleGpus)
+      const eligibleTpus = dedupeStrings(obj.eligibleTpus)
       eligibility = { eligibleGpus, ineligibleGpus, eligibleTpus }
     } catch {
       // Ignore malformed JSON log lines

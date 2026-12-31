@@ -6,11 +6,13 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import {
   buildColabNotebookUrl,
   classifyAllocError,
+  DEFAULT_ELIGIBILITY,
   DEFAULT_LAUNCH_CHAIN,
   filterEligibleTiers,
   getEnabledTierIds,
   GPU_TIERS,
   normalizeLaunchChain,
+  resolveEffectiveEligibility,
   updateIdleTracker
 } from './allocator'
 import { createLaunchCoordinator } from './launch'
@@ -95,7 +97,11 @@ export function makeInitialState(): ColabSnapshot {
     usagePoints: [],
     dailyUsage: [],
     availability: [],
-    eligibility: null,
+    eligibility: {
+      eligibleGpus: [...DEFAULT_ELIGIBILITY.eligibleGpus],
+      ineligibleGpus: [],
+      eligibleTpus: [...DEFAULT_ELIGIBILITY.eligibleTpus]
+    },
     launchChain: DEFAULT_LAUNCH_CHAIN.map((e) => ({ ...e })),
     launchProgress: null,
     lastUpdated: null,
@@ -347,10 +353,6 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
       )
     : []
 
-  const launchChain = normalizeLaunchChain(
-    Array.isArray(storedChain) ? (storedChain as Partial<PriorityTierEntry>[]) : undefined
-  )
-
   if (storedSessionMeta && typeof storedSessionMeta === 'object') {
     sessionMetaByEndpoint = {}
     for (const [ep, val] of Object.entries(storedSessionMeta as Record<string, unknown>)) {
@@ -372,10 +374,15 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
 
   if (storedState && typeof storedState === 'object') {
     const s = storedState as Partial<ColabSnapshot>
+    const eligibility = resolveEffectiveEligibility(logMeta.eligibility ?? s.eligibility ?? null)
+    const launchChain = normalizeLaunchChain(
+      Array.isArray(storedChain) ? (storedChain as Partial<PriorityTierEntry>[]) : undefined,
+      eligibility
+    )
     currentState = {
       ...makeInitialState(),
       ...s,
-      eligibility: logMeta.eligibility ?? s.eligibility ?? null,
+      eligibility,
       usagePoints: pruneUsagePoints(usagePoints, now),
       dailyUsage,
       availability,
@@ -385,9 +392,14 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
       refreshing: false
     }
   } else {
+    const eligibility = resolveEffectiveEligibility(logMeta.eligibility)
+    const launchChain = normalizeLaunchChain(
+      Array.isArray(storedChain) ? (storedChain as Partial<PriorityTierEntry>[]) : undefined,
+      eligibility
+    )
     currentState = {
       ...makeInitialState(),
-      eligibility: logMeta.eligibility,
+      eligibility,
       usagePoints: pruneUsagePoints(usagePoints, now),
       dailyUsage,
       availability,
@@ -429,14 +441,15 @@ async function updateStatusBar(orca: OrcaWorkerApi, state: ColabSnapshot): Promi
   const clip = (s: string) => (s.length > 240 ? `${s.slice(0, 237)}...` : s)
   try {
     if (state.launchProgress?.active) {
-      const tier = state.launchProgress.currentTier ?? state.launchProgress.tiers[0] ?? 'GPU'
+      const tierId = state.launchProgress.currentTier ?? state.launchProgress.tiers[0]
+      const tierLabel = tierId ? (GPU_TIERS[tierId]?.label ?? tierId) : 'GPU'
       await orca.host.call('statusBar.update', {
         id: 'colab-usage',
-        text: `Colab ${tier}…`,
+        text: `Colab ${tierLabel}…`,
         icon: 'refresh',
         tone: 'accent',
         tooltip: clip(
-          zh ? `正在尝试分配 ${tier} 实例…` : `Allocating ${tier} runtime…`
+          zh ? `正在尝试分配 ${tierLabel} 实例…` : `Allocating ${tierLabel} runtime…`
         )
       })
       return
@@ -611,7 +624,24 @@ async function executeRefresh(orca: OrcaWorkerApi, silent: boolean): Promise<Col
     const localStatus =
       statusRes.status === 'fulfilled' ? parseSessionLines(statusRes.value.stdout) : []
     const rawSessions = mergeSessions(serverSessions, localStatus)
-    const logMeta = readLocalLogMetadata()
+    if (storedSessionMeta && typeof storedSessionMeta === 'object') {
+    sessionMetaByEndpoint = {}
+    for (const [ep, val] of Object.entries(storedSessionMeta as Record<string, unknown>)) {
+      if (
+        val &&
+        typeof val === 'object' &&
+        typeof (val as SessionMeta).startedAt === 'number' &&
+        typeof (val as SessionMeta).cuSpent === 'number'
+      ) {
+        sessionMetaByEndpoint[ep] = {
+          startedAt: (val as SessionMeta).startedAt,
+          cuSpent: (val as SessionMeta).cuSpent
+        }
+      }
+    }
+  }
+
+  const logMeta = readLocalLogMetadata()
 
     const now = Date.now()
     const prevBalance = currentState.balance
@@ -683,6 +713,11 @@ async function executeRefresh(orca: OrcaWorkerApi, silent: boolean): Promise<Col
 
     const idleSinceByEndpoint = updateIdleTracker(currentState.idleSinceByEndpoint, sessions, now)
 
+    const nextEligibility = resolveEffectiveEligibility(
+      logMeta.eligibility ?? currentState.eligibility
+    )
+    const nextLaunchChain = normalizeLaunchChain(currentState.launchChain, nextEligibility)
+
     const next: ColabSnapshot = {
       ...currentState,
       status: 'ok',
@@ -692,7 +727,8 @@ async function executeRefresh(orca: OrcaWorkerApi, silent: boolean): Promise<Col
       sessions,
       usagePoints,
       dailyUsage,
-      eligibility: logMeta.eligibility ?? currentState.eligibility,
+      eligibility: nextEligibility,
+      launchChain: nextLaunchChain,
       lastUpdated: now,
       error: null,
       errorKind: 'none',
@@ -770,20 +806,18 @@ async function handleLaunch(
     }
 
     const mode = input.mode ?? (input.tiers && input.tiers.length === 1 ? 'single' : 'ladder')
+    const effectiveEligibility = resolveEffectiveEligibility(currentState.eligibility)
     const requestedTiers: GpuTierId[] =
       input.tiers && input.tiers.length > 0
         ? input.tiers
-        : getEnabledTierIds(currentState.launchChain, currentState.eligibility?.ineligibleGpus ?? [])
+        : getEnabledTierIds(currentState.launchChain, effectiveEligibility)
 
-    const eligible = filterEligibleTiers(
-      requestedTiers,
-      currentState.eligibility?.ineligibleGpus ?? []
-    )
+    const eligible = filterEligibleTiers(requestedTiers, effectiveEligibility)
     if (eligible.length === 0) {
       const next: ColabSnapshot = {
         ...currentState,
         launchProgress: null,
-        error: zh ? '所选显卡均不可用或未授权' : 'No eligible GPUs available in selection',
+        error: zh ? '所选加速卡均不可用或未授权' : 'No eligible accelerators available in selection',
         status: 'error',
         errorKind: 'command'
       }
@@ -791,9 +825,10 @@ async function handleLaunch(
       return next
     }
 
+    const sessionPrefix = eligible.every((t) => t.kind === 'tpu') ? 'tpu' : 'gpu'
     const sessionName =
       input.sessionName?.trim() ||
-      `gpu-${new Date().toISOString().slice(11, 19).replaceAll(':', '')}`
+      `${sessionPrefix}-${new Date().toISOString().slice(11, 19).replaceAll(':', '')}`
 
     const before = await runRefresh(orca, true)
     const beforeEndpoints = new Set(before.sessions.map((s) => s.endpoint))
@@ -810,7 +845,7 @@ async function handleLaunch(
           progress && progress.message === 'exhausted'
             ? {
                 ...progress,
-                message: zh ? '当前所选型号暂无可用余量' : 'No GPU capacity available right now'
+                message: zh ? '当前所选型号暂无可用余量' : 'No accelerator capacity available right now'
               }
             : progress
         currentState = { ...currentState, availability, launchProgress: localized }
@@ -1012,7 +1047,7 @@ export async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
 
   orca.panels.handle('colab.updateLaunchChain', async ({ chain }) => {
-    const normalized = normalizeLaunchChain(chain)
+    const normalized = normalizeLaunchChain(chain, currentState.eligibility)
     const next: ColabSnapshot = { ...currentState, launchChain: normalized }
     await persistAndBroadcast(orca, next)
     return next

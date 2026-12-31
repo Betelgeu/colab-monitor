@@ -28,8 +28,8 @@ A quiet Orca sidebar instrument for Google Colab — see compute efficiency, tra
 
 - **Unmistakable three-state feedback**: Idle stays quiet and dashed; Launching breathes warm amber with a live timer, step-by-step ladder progress, and one-click **Cancel**; Connected lights up emerald with a `Live · 11.7/h` header pill so you never forget an active GPU.
 - **Catch idle burn fast**: Water-level efficiency bars pair CU spent (capsule height) with actual GPU utilization (fill height). Idle windows remain blank—tall shells with shallow gray fills stand out at a glance.
-- **24-hour GPU launch success rate**: Track your local launch hit rate by hour across `G4`, `A100`, `L4`, and `T4`.
-- **One-click priority launch & runtime controls**: Tap a chip for a single GPU or fall through your custom priority ladder (`G4 → A100 → L4 → T4`), then manage running GPUs with **Terminal SSH**, **Open Web**, and **Stop**.
+- **24-hour launch success rate**: Track your local launch hit rate by hour across `H100`, `G4`, `A100`, `L4`, `T4` (plus any enabled TPU).
+- **Account-aware priority launch & runtime controls**: Automatically detects your account's unlocked GPUs and TPUs (`H100`, `G4`, `A100`, `L4`, `T4`, `TPU v6e`, `TPU v5e`). Keep the main panel clean with your 5 everyday GPUs (`H100 → G4 → A100 → L4 → T4`), toggle `TPU v6e / v5e` or reorder tiers anytime inside **Order**, and manage running runtimes with **Terminal SSH**, **Open Web**, and **Stop**.
 
 ## Install in Two Steps
 

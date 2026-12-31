@@ -55,7 +55,7 @@
         <div class="highlights">
           <div class="hl"><span class="hl-dot" style="background:#30D158"></span><span>Water-level efficiency bars: CU burn vs. GPU utilization</span></div>
           <div class="hl"><span class="hl-dot" style="background:#FF9F0A"></span><span>24h GPU launch success rate by tier</span></div>
-          <div class="hl"><span class="hl-dot" style="background:#F5F5F7"></span><span>Drag-to-reorder priority ladder: G4 → A100 → L4 → T4</span></div>
+          <div class="hl"><span class="hl-dot" style="background:#F5F5F7"></span><span>Priority ladder: H100 → G4 → A100 → L4 → T4 (+ TPU)</span></div>
         </div>
       </div>
       <div class="frames">
@@ -140,12 +140,19 @@
         usagePoints,
         dailyUsage: [],
         availability,
-        eligibility: { eligibleGpus: ['G4', 'A100', 'L4', 'T4'], ineligibleGpus: [], eligibleTpus: [] },
+        eligibility: {
+          eligibleGpus: ['H100', 'G4', 'A100', 'L4', 'T4'],
+          ineligibleGpus: [],
+          eligibleTpus: ['V6E1', 'V5E1']
+        },
         launchChain: [
+          { id: 'H100', enabled: true },
           { id: 'G4', enabled: true },
           { id: 'A100', enabled: true },
           { id: 'L4', enabled: true },
-          { id: 'T4', enabled: true }
+          { id: 'T4', enabled: true },
+          { id: 'V6E1', enabled: false },
+          { id: 'V5E1', enabled: false }
         ],
         launchProgress: null,
         lastUpdated: now - 15_000,
@@ -171,15 +178,7 @@
       })
 
       mountColabView(document.getElementById('panel-right'), {
-        initialState: {
-          ...base,
-          launchChain: [
-            { id: 'G4', enabled: true },
-            { id: 'A100', enabled: true },
-            { id: 'L4', enabled: true },
-            { id: 'T4', enabled: false }
-          ]
-        },
+        initialState: base,
         initialLocale: 'en',
         initialOverlay: 'reorder',
         nowProvider: () => now

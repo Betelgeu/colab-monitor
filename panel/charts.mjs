@@ -286,10 +286,32 @@ export function buildEfficiencySeries({
 
 export function normalizeTierKey(raw) {
   const upper = String(raw ?? '').trim().toUpperCase()
+  if (!upper) return ''
+  if (upper === 'H100' || upper.startsWith('H100-') || upper.includes('H100')) return 'H100'
   if (upper === 'G4') return 'G4'
   if (upper === 'A100' || upper.startsWith('A100-')) return 'A100'
   if (upper === 'L4') return 'L4'
   if (upper === 'T4') return 'T4'
+  if (
+    upper === 'V6E1' ||
+    upper === 'V6E' ||
+    upper === 'V6E-1' ||
+    upper === 'TPU-V6E1' ||
+    upper === 'TPU V6E' ||
+    upper === 'TPU V6E-1'
+  ) {
+    return 'V6E1'
+  }
+  if (
+    upper === 'V5E1' ||
+    upper === 'V5E' ||
+    upper === 'V5E-1' ||
+    upper === 'TPU-V5E1' ||
+    upper === 'TPU V5E' ||
+    upper === 'TPU V5E-1'
+  ) {
+    return 'V5E1'
+  }
   return upper
 }
 

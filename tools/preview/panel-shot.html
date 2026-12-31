@@ -84,31 +84,27 @@
         'ok', null, 'ok', null, null, 'ok',
         'cap', 'ok', 'ok', null, 'ok', 'ok'
       ]
+      const availTiers = ['H100', 'G4', 'A100', 'L4', 'T4']
       const availability = []
       availPattern.forEach((p, hour) => {
         if (!p) return
         availability.push({
           at: now - 3600e3,
           hour,
-          tier: hour % 3 === 0 ? 'G4' : hour % 2 === 0 ? 'A100' : 'L4',
+          tier: availTiers[hour % availTiers.length],
           outcome: p === 'ok' ? 'ok' : 'capacity'
         })
       })
 
-      const launchChain =
-        overlay === 'reorder'
-          ? [
-              { id: 'G4', enabled: true },
-              { id: 'A100', enabled: true },
-              { id: 'L4', enabled: true },
-              { id: 'T4', enabled: false }
-            ]
-          : [
-              { id: 'G4', enabled: true },
-              { id: 'A100', enabled: true },
-              { id: 'L4', enabled: true },
-              { id: 'T4', enabled: true }
-            ]
+      const launchChain = [
+        { id: 'H100', enabled: true },
+        { id: 'G4', enabled: true },
+        { id: 'A100', enabled: true },
+        { id: 'L4', enabled: true },
+        { id: 'T4', enabled: true },
+        { id: 'V6E1', enabled: false },
+        { id: 'V5E1', enabled: false }
+      ]
 
       const isConnected = modeState === 'connected'
       const isLaunching = modeState === 'launching'
@@ -141,9 +137,9 @@
         dailyUsage: [],
         availability,
         eligibility: {
-          eligibleGpus: ['G4', 'A100', 'L4', 'T4'],
+          eligibleGpus: ['H100', 'G4', 'A100', 'L4', 'T4'],
           ineligibleGpus: [],
-          eligibleTpus: ['V6E1']
+          eligibleTpus: ['V6E1', 'V5E1']
         },
         launchChain,
         launchProgress: isLaunching
@@ -151,9 +147,9 @@
               active: true,
               mode: 'ladder',
               startedAt: now - 12_000,
-              tiers: ['G4', 'A100', 'L4', 'T4'],
-              currentTier: 'A100',
-              skippedTiers: { G4: 'capacity' },
+              tiers: ['H100', 'G4', 'A100', 'L4', 'T4'],
+              currentTier: 'G4',
+              skippedTiers: { H100: 'capacity' },
               message: null
             }
           : null,

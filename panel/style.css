@@ -560,6 +560,27 @@ body {
   font-size: 11px;
 }
 
+.cm-seg--full {
+  display: flex;
+  width: 100%;
+}
+
+.cm-seg--full .cm-seg-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 3.5px 4px;
+  font-size: 11.5px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cm-avail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* ==================== Module 1: Water-Level Efficiency Bars ==================== */
 .cm-eff-stage {
   position: relative;
@@ -902,6 +923,10 @@ body {
   gap: 6px;
 }
 
+.cm-stepper--dense {
+  gap: 5px;
+}
+
 .cm-step {
   border-radius: 9px;
   padding: 5px 4px;
@@ -912,6 +937,8 @@ body {
   background: var(--cm-surface-chip);
   color: var(--cm-fg-muted);
   line-height: 1.25;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .cm-step small {
@@ -920,6 +947,15 @@ body {
   font-weight: 450;
   margin-top: 1px;
   opacity: 0.85;
+}
+
+.cm-stepper--dense .cm-step {
+  padding: 5px 2px;
+  font-size: 11px;
+}
+
+.cm-stepper--dense .cm-step small {
+  font-size: 9.5px;
 }
 
 .cm-step--skip {
@@ -1160,20 +1196,34 @@ body {
 /* ==================== Module 4: Quick Launch ==================== */
 .cm-gpu-chips {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--cm-space-2);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .cm-gpu-chip {
   height: 32px;
+  padding: 0 4px;
+  min-width: 0;
   border-radius: var(--cm-radius-btn);
   border: 1px solid var(--cm-border);
   background: var(--cm-surface-chip);
   color: var(--cm-fg);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms ease, opacity 140ms ease;
+}
+
+.cm-gpu-chips--dense .cm-gpu-chip {
+  font-size: 12.5px;
+  padding: 0 3px;
+}
+
+.cm-gpu-chips--dense .cm-gpu-chip--tpu {
+  font-size: 11px;
 }
 
 .cm-gpu-chip:hover:not(:disabled) {
@@ -1209,7 +1259,7 @@ body {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 50px;
-  padding: 7px 12px;
+  padding: 7px 10px;
   border: 0;
   border-radius: var(--cm-radius-cta);
   background: var(--cm-cta-bg);
@@ -1341,11 +1391,14 @@ body {
 .cm-sheet {
   width: 100%;
   max-width: min(100%, 520px);
+  max-height: calc(100vh - 24px);
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   background: var(--cm-surface);
   border-radius: var(--cm-radius-sheet) var(--cm-radius-sheet) 0 0;
   box-shadow: var(--cm-shadow-sheet);
-  padding: 16px 14px 16px;
+  padding: 14px 14px 14px;
   animation: cm-sheet-up 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1359,7 +1412,8 @@ body {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--cm-space-2);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
+  flex: none;
 }
 
 .cm-sheet-title {
@@ -1385,6 +1439,7 @@ body {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  flex: none;
   transition: background-color 140ms ease, transform 110ms ease;
 }
 
@@ -1397,18 +1452,21 @@ body {
 }
 
 .cm-reorder-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(392px, 56vh);
   border: 1px solid var(--cm-border);
   border-radius: var(--cm-radius-card);
   background: var(--cm-surface);
-  overflow: hidden;
-  touch-action: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .cm-reorder-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 9px 12px;
   background: var(--cm-surface);
   user-select: none;
   transition: background-color 140ms ease, opacity 140ms ease;
@@ -1440,6 +1498,7 @@ body {
   height: 26px;
   color: var(--cm-fg-muted);
   cursor: grab;
+  touch-action: none;
   flex: none;
 }
 
@@ -1517,7 +1576,8 @@ body {
 }
 
 .cm-sheet-footer {
-  margin-top: 14px;
+  flex: none;
+  margin-top: 12px;
 }
 
 /* ==================== Settings Drawer Overlay ==================== */

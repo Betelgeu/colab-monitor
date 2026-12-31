@@ -2,7 +2,11 @@
 
 export type HealthLevel = 'ok' | 'busy' | 'strained' | 'critical' | 'unknown'
 
-export type GpuTierId = 'G4' | 'A100' | 'L4' | 'T4'
+export type AcceleratorKind = 'gpu' | 'tpu'
+
+export type AcceleratorId = 'H100' | 'G4' | 'A100' | 'L4' | 'T4' | 'V6E1' | 'V5E1'
+
+export type GpuTierId = AcceleratorId
 
 export type UtilSource = 'nvidia-smi' | 'kernel-state'
 
