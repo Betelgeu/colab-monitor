@@ -158,7 +158,7 @@ export function normalizeTierId(raw: string): GpuTierId | null {
  * has not recorded `eligibleGpus` / `eligibleTpus` yet.
  */
 export function resolveEffectiveEligibility(
-  eligibility?: ColabEligibility | null
+  eligibility?: Partial<ColabEligibility> | null
 ): ColabEligibility {
   if (!eligibility) {
     return {
@@ -167,18 +167,23 @@ export function resolveEffectiveEligibility(
       eligibleTpus: [...DEFAULT_ELIGIBILITY.eligibleTpus]
     }
   }
-  const hasAny = eligibility.eligibleGpus.length > 0 || eligibility.eligibleTpus.length > 0
+  const eligibleGpus = Array.isArray(eligibility.eligibleGpus) ? [...eligibility.eligibleGpus] : []
+  const ineligibleGpus = Array.isArray(eligibility.ineligibleGpus)
+    ? [...eligibility.ineligibleGpus]
+    : []
+  const eligibleTpus = Array.isArray(eligibility.eligibleTpus) ? [...eligibility.eligibleTpus] : []
+  const hasAny = eligibleGpus.length > 0 || eligibleTpus.length > 0
   if (!hasAny) {
     return {
       eligibleGpus: [...DEFAULT_ELIGIBILITY.eligibleGpus],
-      ineligibleGpus: [...eligibility.ineligibleGpus],
+      ineligibleGpus,
       eligibleTpus: [...DEFAULT_ELIGIBILITY.eligibleTpus]
     }
   }
   return {
-    eligibleGpus: [...eligibility.eligibleGpus],
-    ineligibleGpus: [...eligibility.ineligibleGpus],
-    eligibleTpus: [...eligibility.eligibleTpus]
+    eligibleGpus,
+    ineligibleGpus,
+    eligibleTpus
   }
 }
 
@@ -295,11 +300,17 @@ export function toggleTierInChain(
   return { chain: list, changed: true }
 }
 
+function isColabEligibility(
+  value: readonly string[] | ColabEligibility | null | undefined
+): value is ColabEligibility {
+  return Boolean(value) && !Array.isArray(value)
+}
+
 export function getEnabledTierIds(
   chain: readonly PriorityTierEntry[],
   ineligibleOrEligibility: readonly string[] | ColabEligibility | null = []
 ): GpuTierId[] {
-  if (ineligibleOrEligibility && !Array.isArray(ineligibleOrEligibility)) {
+  if (isColabEligibility(ineligibleOrEligibility)) {
     return normalizeLaunchChain(chain, ineligibleOrEligibility)
       .filter((entry) => entry.enabled)
       .map((entry) => entry.id)

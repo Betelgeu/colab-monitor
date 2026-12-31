@@ -51,7 +51,8 @@ export function createRefreshRunner<T, Args extends unknown[]>(
     run(...args: Args): Promise<T> {
       if (inflight) return inflight
 
-      const task = (async (): Promise<T> => {
+      let task!: Promise<T>
+      task = (async (): Promise<T> => {
         try {
           return await fn(...args)
         } finally {

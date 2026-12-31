@@ -107,14 +107,16 @@ export interface ColabSnapshot {
 
 declare module 'orca' {
   interface PluginRequests {
-    'colab.getState': { input?: { locale?: string }; output: ColabSnapshot }
-    'colab.refresh': { input?: { silent?: boolean; locale?: string }; output: ColabSnapshot }
+    'colab.getState': { input: { locale?: string } | undefined; output: ColabSnapshot }
+    'colab.refresh': { input: { silent?: boolean; locale?: string } | undefined; output: ColabSnapshot }
     'colab.launch': {
-      input: {
-        tiers?: GpuTierId[]
-        mode?: 'single' | 'ladder'
-        sessionName?: string
-      }
+      input:
+        | {
+            tiers?: GpuTierId[]
+            mode?: 'single' | 'ladder'
+            sessionName?: string
+          }
+        | undefined
       output: ColabSnapshot
     }
     'colab.cancelLaunch': { output: ColabSnapshot }

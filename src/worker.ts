@@ -353,8 +353,8 @@ async function loadPersistedState(orca: OrcaWorkerApi): Promise<void> {
       )
     : []
 
+  sessionMetaByEndpoint = {}
   if (storedSessionMeta && typeof storedSessionMeta === 'object') {
-    sessionMetaByEndpoint = {}
     for (const [ep, val] of Object.entries(storedSessionMeta as Record<string, unknown>)) {
       if (
         val &&
@@ -532,8 +532,7 @@ async function maybeNotifyLowBalance(
         title: zh ? 'Colab 算力余额偏低' : 'Colab Compute Units Low',
         body: zh
           ? `当前余额 ${balance.toFixed(2)} CU，低于预警阈值 ${threshold} CU。`
-          : `Remaining balance ${balance.toFixed(2)} CU is below your ${threshold} CU threshold.`,
-        tone: 'warning'
+          : `Remaining balance ${balance.toFixed(2)} CU is below your ${threshold} CU threshold.`
       })
     } catch (err) {
       orca.log(`notification skipped: ${String(err)}`)
@@ -568,8 +567,7 @@ async function checkIdleAlerts(
           title: zh ? 'Colab 实例闲置提醒' : 'Colab Idle Runtime Alert',
           body: zh
             ? `${s.name} (${s.hardware}) 已连续闲置 ${mins} 分钟，如不用请及时停止以免浪费 CU。`
-            : `${s.name} (${s.hardware}) has been IDLE for ${mins} min. Stop it if unused to save CU.`,
-          tone: 'warning'
+            : `${s.name} (${s.hardware}) has been IDLE for ${mins} min. Stop it if unused to save CU.`
         })
       } catch (err) {
         orca.log(`idle notification skipped: ${String(err)}`)
@@ -624,24 +622,7 @@ async function executeRefresh(orca: OrcaWorkerApi, silent: boolean): Promise<Col
     const localStatus =
       statusRes.status === 'fulfilled' ? parseSessionLines(statusRes.value.stdout) : []
     const rawSessions = mergeSessions(serverSessions, localStatus)
-    if (storedSessionMeta && typeof storedSessionMeta === 'object') {
-    sessionMetaByEndpoint = {}
-    for (const [ep, val] of Object.entries(storedSessionMeta as Record<string, unknown>)) {
-      if (
-        val &&
-        typeof val === 'object' &&
-        typeof (val as SessionMeta).startedAt === 'number' &&
-        typeof (val as SessionMeta).cuSpent === 'number'
-      ) {
-        sessionMetaByEndpoint[ep] = {
-          startedAt: (val as SessionMeta).startedAt,
-          cuSpent: (val as SessionMeta).cuSpent
-        }
-      }
-    }
-  }
-
-  const logMeta = readLocalLogMetadata()
+    const logMeta = readLocalLogMetadata()
 
     const now = Date.now()
     const prevBalance = currentState.balance
@@ -763,7 +744,8 @@ async function executeRefresh(orca: OrcaWorkerApi, silent: boolean): Promise<Col
 async function runRefresh(orca: OrcaWorkerApi, silent = false): Promise<ColabSnapshot> {
   if (activeRefresh) return activeRefresh
 
-  const task = (async (): Promise<ColabSnapshot> => {
+  let task!: Promise<ColabSnapshot>
+  task = (async (): Promise<ColabSnapshot> => {
     try {
       return await executeRefresh(orca, silent)
     } finally {
@@ -937,8 +919,7 @@ async function handleLaunch(
           title: zh ? `已启动 ${tier.label}` : `${tier.label} Ready`,
           body: zh
             ? `实例 ${created?.name ?? sessionName} 已就绪。`
-            : `Runtime ${created?.name ?? sessionName} is running.`,
-          tone: 'success'
+            : `Runtime ${created?.name ?? sessionName} is running.`
         })
       } catch (err) {
         orca.log(`ready notification skipped: ${String(err)}`)
@@ -1132,6 +1113,9 @@ export function deactivate(): void {
     pollTimer = null
   }
   launchCoordinator.cancel()
+  idleNotifiedEndpoints.clear()
+  sessionMetaByEndpoint = {}
+  lastLocale = 'en'
   while (disposables.length > 0) {
     disposables.pop()?.dispose()
   }

@@ -1,4 +1,7 @@
-import { assert, test } from 'orca/testing'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { buildEfficiencySeries, summarizeAvailability24h } from '../panel/charts.mjs'
 import { formatDuration, formatElapsedTimer, formatRelativeTime, resolveLang, t } from '../panel/i18n.mjs'
 import {
@@ -34,6 +37,8 @@ import {
   shouldRecordUsagePoint,
   upsertDailyUsage
 } from './parser'
+import type { UsagePoint } from './protocol'
+import * as workerModule from './worker'
 import { createRefreshRunner, resolveColabBin } from './worker'
 
 test('activeRefresh lock recovers after early missing-CLI return and thrown errors', async () => {
@@ -168,7 +173,7 @@ test('water-level efficiency chart aggregates weighted utilization and skips idl
   // Weighted average inside one 12h bucket: 30 CU @ 80% + 10 CU @ 20% = 65%
   // Separate bucket: 20 CU @ 30% -> low util (isHighUtil = false)
   // Zero-delta point in another bucket MUST remain inactive (idle)
-  const points = [
+  const points: UsagePoint[] = [
     { at: now - 3 * HOUR, deltaCu: 30, usageRate: 11.7, balance: 920, utilPct: 80, utilSource: 'nvidia-smi', hardware: 'A100' },
     { at: now - 2 * HOUR, deltaCu: 10, usageRate: 11.7, balance: 910, utilPct: 20, utilSource: 'kernel-state', hardware: 'A100' },
     { at: now - 30 * HOUR, deltaCu: 20, usageRate: 2.2, balance: 950, utilPct: 30, utilSource: 'nvidia-smi', hardware: 'L4' },
@@ -343,9 +348,17 @@ test('migrates legacy 4-GPU chains cleanly and respects dynamic colab.log eligib
     eligibleTpus: ['V6E1', 'V5E1']
   })
 
-  // Fallback when colab.log has no eligibility records yet
+  // Fallback when colab.log has no eligibility records yet, and defensive partial persisted objects
   assert.equal(parseColabLogMetadata('no json here\n').eligibility, null)
   assert.deepEqual(resolveEffectiveEligibility(null), DEFAULT_ELIGIBILITY)
+  assert.deepEqual(
+    resolveEffectiveEligibility({ eligibleGpus: ['G4', 'A100', 'L4', 'T4'] }),
+    {
+      eligibleGpus: ['G4', 'A100', 'L4', 'T4'],
+      ineligibleGpus: [],
+      eligibleTpus: []
+    }
+  )
 
   // 2) Legacy 4-card user-customized chain migrates smoothly:
   // preserves custom order (A100 -> G4 -> L4) and disabled T4, inserts H100 enabled, appends TPUs disabled
@@ -627,4 +640,313 @@ test('launchCoordinator broadcasts 5-GPU step-by-step launchProgress and support
   assert.deepEqual(attempted, ['H100'])
   assert.equal(cancelEvents[cancelEvents.length - 1], null)
   assert.equal(cancelCoord.isActive(), false)
+})
+
+function createFakeColabCli(dir: string, scriptBody: string): string {
+  const binPath = join(dir, 'fake-colab')
+  writeFileSync(binPath, `#!/bin/sh\n${scriptBody}\n`, 'utf8')
+  chmodSync(binPath, 0o755)
+  return binPath
+}
+
+test('worker integration: activate, loadPersistedState, getState, refresh, updateSettings, and launchChain migration', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'colab-monitor-worker-test-'))
+  try {
+    const fakeBin = createFakeColabCli(
+      dir,
+      `
+case "$1" in
+  usage)
+    echo "Current balance: 954.51 compute units"
+    echo "Usage rate: 11.70/hr"
+    echo "Active assignments: 1"
+    ;;
+  sessions)
+    echo "[gpu-a100] ep-a100 | Hardware: A100 | Shape: High-RAM | Variant: GPU"
+    ;;
+  status)
+    echo "[gpu-a100] ep-a100 | Hardware: A100 | Shape: High-RAM | Variant: GPU | Status: BUSY (train.py)"
+    ;;
+  ssh)
+    echo "72, 40960, 81920"
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+    )
+
+    const persistedStartedAt = 1_700_000_000_000
+    const host = mockHost({
+      settings: {
+        language: 'zh-CN',
+        autoRefresh: false,
+        refreshIntervalSec: 300,
+        lowBalanceThreshold: 50,
+        idleAlertMinutes: 15,
+        colabBinPath: fakeBin
+      },
+      storage: {
+        'colab-monitor:state': {
+          status: 'ok',
+          balance: 955.0,
+          usageRate: 0,
+          activeAssignments: 0,
+          sessions: [],
+          lastUpdated: persistedStartedAt,
+          error: null,
+          errorKind: 'none',
+          colabPath: fakeBin,
+          idleSinceByEndpoint: {}
+        },
+        'colab-monitor:session-meta': {
+          'ep-a100': { startedAt: persistedStartedAt, cuSpent: 1.5 }
+        },
+        'colab-monitor:launch-chain': [
+          { id: 'A100', enabled: true },
+          { id: 'G4', enabled: true },
+          { id: 'L4', enabled: true },
+          { id: 'T4', enabled: false }
+        ]
+      }
+    })
+
+    const w = await mountWorker(workerModule, { host })
+    try {
+      const initial = await w.request('colab.getState', { locale: 'zh-CN' })
+      assert.equal(
+        initial.launchChain.some((entry) => entry.id === 'G4' && entry.enabled === true),
+        true
+      )
+      assert.equal(
+        initial.launchChain.some((entry) => entry.id === 'H100' && entry.enabled === true),
+        true
+      )
+
+      const refreshed = await w.request('colab.refresh', { silent: false, locale: 'zh-CN' })
+      assert.equal(refreshed.status, 'ok')
+      assert.equal(refreshed.error, null)
+      assert.equal(refreshed.balance, 954.51)
+      assert.equal(refreshed.activeAssignments, 1)
+      assert.equal(refreshed.sessions.length, 1)
+      assert.equal(refreshed.sessions[0].endpoint, 'ep-a100')
+      assert.equal(refreshed.sessions[0].utilPct, 72)
+      assert.equal(refreshed.sessions[0].utilSource, 'nvidia-smi')
+      assert.equal(refreshed.sessions[0].vramUsedGb, 40)
+      assert.equal(refreshed.sessions[0].vramTotalGb, 80)
+      assert.equal(refreshed.sessions[0].startedAt, persistedStartedAt)
+      assert.equal(refreshed.sessions[0].sessionCuSpent, 1.99)
+      assert.equal(
+        refreshed.launchChain.some((entry) => entry.id === 'G4' && entry.enabled === true),
+        true
+      )
+
+      // Updating settings persists and updates snapshot
+      const updatedSettings = await w.request('colab.updateSettings', {
+        language: 'en',
+        lowBalanceThreshold: 120,
+        idleAlertMinutes: 10
+      })
+      assert.equal(updatedSettings.settings.language, 'en')
+      assert.equal(updatedSettings.settings.lowBalanceThreshold, 120)
+      assert.equal(updatedSettings.settings.idleAlertMinutes, 10)
+      assert.equal(host.data().settings.lowBalanceThreshold, 120)
+
+      // Respect explicit user disable of G4 across subsequent refreshes
+      const withoutG4 = refreshed.launchChain.map((entry) =>
+        entry.id === 'G4' ? { ...entry, enabled: false } : entry
+      )
+      const afterChainUpdate = await w.request('colab.updateLaunchChain', { chain: withoutG4 })
+      assert.equal(
+        afterChainUpdate.launchChain.find((entry) => entry.id === 'G4')?.enabled,
+        false
+      )
+      const refreshedAgain = await w.request('colab.refresh', { silent: true })
+      assert.equal(refreshedAgain.status, 'ok')
+      assert.equal(
+        refreshedAgain.launchChain.find((entry) => entry.id === 'G4')?.enabled,
+        false
+      )
+
+      assert.deepEqual(w.refusals, [])
+      assert.equal(
+        w.logs.some((line) => line.includes('refresh failed') || line.includes('skipped:')),
+        false
+      )
+    } finally {
+      await w.deactivate()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('worker integration: colab.launch and all notifications.show calls conform to Orca host schema with zero refusals', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'colab-monitor-launch-test-'))
+  try {
+    const markerFile = join(dir, 'launched')
+    const fakeBin = createFakeColabCli(
+      dir,
+      `
+MARKER="${markerFile}"
+case "$1" in
+  usage)
+    echo "Current balance: 42.00 compute units"
+    if [ -f "$MARKER" ]; then
+      echo "Usage rate: 15.00/hr"
+      echo "Active assignments: 1"
+    else
+      echo "Usage rate: 0.00/hr"
+      echo "Active assignments: 0"
+    fi
+    ;;
+  sessions)
+    if [ -f "$MARKER" ]; then
+      echo "[gpu-test] ep-g4-1 | Hardware: G4 | Shape: High-RAM | Variant: GPU"
+    fi
+    ;;
+  status)
+    if [ -f "$MARKER" ]; then
+      echo "[gpu-test] ep-g4-1 | Hardware: G4 | Shape: High-RAM | Variant: GPU | Status: IDLE"
+    fi
+    ;;
+  ssh)
+    echo "0, 1024, 98304"
+    ;;
+  new)
+    if printf '%s\n' "$@" | grep -qx "H100"; then
+      echo "HTTP 503 capacity unavailable" >&2
+      exit 1
+    fi
+    touch "$MARKER"
+    echo "Allocated G4"
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+    )
+
+    const thirtyMinsAgo = Date.now() - 30 * 60_000
+    const host = mockHost({
+      settings: {
+        language: 'en',
+        autoRefresh: false,
+        refreshIntervalSec: 300,
+        lowBalanceThreshold: 50,
+        idleAlertMinutes: 15,
+        colabBinPath: fakeBin
+      },
+      storage: {
+        'colab-monitor:state': {
+          status: 'ok',
+          balance: 42.0,
+          usageRate: 0,
+          activeAssignments: 0,
+          sessions: [],
+          lastUpdated: thirtyMinsAgo,
+          error: null,
+          errorKind: 'none',
+          colabPath: fakeBin,
+          idleSinceByEndpoint: { 'ep-g4-1': thirtyMinsAgo }
+        }
+      }
+    })
+
+    const w = await mountWorker(workerModule, { host })
+    try {
+      // Wait for initial silent refresh to complete cleanly
+      const boot = await w.request('colab.refresh', { silent: true })
+      assert.equal(boot.status, 'ok')
+
+      // Launch ladder: H100 -> 503 capacity skip -> G4 -> acquired + ready notification + idle alert
+      const launched = await w.request('colab.launch', {
+        tiers: ['H100', 'G4'],
+        mode: 'ladder',
+        sessionName: 'gpu-test'
+      })
+      assert.equal(launched.status, 'ok')
+      assert.equal(launched.error, null)
+      assert.equal(launched.sessions.length, 1)
+      assert.equal(launched.sessions[0].hardware, 'G4')
+      assert.deepEqual(
+        launched.availability.map((r) => `${r.tier}:${r.outcome}`),
+        ['H100:capacity', 'G4:ok']
+      )
+
+      const notifCalls = host.callsOf('notifications.show') as Array<Record<string, unknown>>
+      assert.ok(notifCalls.length >= 2, `expected low-balance + ready notifications, got ${notifCalls.length}`)
+      assert.equal(
+        notifCalls.some((p) => String(p.title).includes('Low')),
+        true
+      )
+      assert.equal(
+        notifCalls.some((p) => String(p.title).includes('G4 Ready')),
+        true
+      )
+      for (const params of notifCalls) {
+        assert.equal('tone' in params, false, 'notifications.show must not pass unsupported tone key')
+        assert.equal(typeof params.title, 'string')
+      }
+
+      assert.deepEqual(w.refusals, [])
+      assert.equal(
+        w.logs.some((line) => line.includes('notification skipped')),
+        false,
+        `unexpected notification error logs: ${w.logs.join('; ')}`
+      )
+    } finally {
+      await w.deactivate()
+    }
+
+    // Also verify idle alert notification path against Orca host schema (markerFile already exists -> ep-g4-1 is IDLE)
+    const idleHost = mockHost({
+      settings: {
+        language: 'en',
+        autoRefresh: false,
+        refreshIntervalSec: 300,
+        lowBalanceThreshold: 0,
+        idleAlertMinutes: 15,
+        colabBinPath: fakeBin
+      },
+      storage: {
+        'colab-monitor:state': {
+          status: 'ok',
+          balance: 42.0,
+          usageRate: 15.0,
+          activeAssignments: 1,
+          sessions: [],
+          lastUpdated: thirtyMinsAgo,
+          error: null,
+          errorKind: 'none',
+          colabPath: fakeBin,
+          idleSinceByEndpoint: { 'ep-g4-1': thirtyMinsAgo }
+        }
+      }
+    })
+    const wIdle = await mountWorker(workerModule, { host: idleHost })
+    try {
+      const idleSnap = await wIdle.request('colab.refresh', { silent: true })
+      assert.equal(idleSnap.status, 'ok')
+      const idleNotifs = idleHost.callsOf('notifications.show') as Array<Record<string, unknown>>
+      assert.equal(
+        idleNotifs.some((p) => String(p.title).includes('Idle Runtime Alert')),
+        true
+      )
+      for (const params of idleNotifs) {
+        assert.equal('tone' in params, false, 'idle notifications.show must not pass unsupported tone key')
+      }
+      assert.deepEqual(wIdle.refusals, [])
+      assert.equal(
+        wIdle.logs.some((line) => line.includes('notification skipped')),
+        false
+      )
+    } finally {
+      await wIdle.deactivate()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
